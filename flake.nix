@@ -63,7 +63,7 @@
               inherit craneLib;
               craneLibMsrv = craneLib.overrideToolchain msrv;
             };
-            inherit (pkgs.stdenv.hostPlatform) isLinux;
+            inherit (pkgs.stdenv.hostPlatform) isLinux isx86_64;
           in
           {
             packages = {
@@ -72,6 +72,9 @@
             }
             // lib.optionalAttrs isLinux {
               surtr-install = pkgs.callPackage ./nix/install.nix { inherit surtr; };
+            }
+            // lib.optionalAttrs (isLinux && isx86_64) {
+              bench = pkgs.callPackage ./nix/bench.nix { inherit surtr; };
             };
 
             checks = {
@@ -79,7 +82,21 @@
             }
             // surtr.passthru.checks
             // lib.optionalAttrs isLinux {
-              nixos = pkgs.testers.runNixOSTest (import ./nix/test.nix { inherit self; });
+              nixos =
+                let
+                  # insmod needs zlib, which the machine that writes disk images does not have.
+                  # Unneeded once nixos-unstable has nixpkgs commit 252b151d.
+                  fixed = pkgs.extend (
+                    _: prev: {
+                      vmTools = prev.vmTools.override {
+                        kmod = prev.kmod.overrideAttrs (old: {
+                          mesonFlags = old.mesonFlags ++ [ "-Dzlib=disabled" ];
+                        });
+                      };
+                    }
+                  );
+                in
+                fixed.testers.runNixOSTest (import ./nix/test.nix { inherit self; });
             };
 
             devshells.default = {
