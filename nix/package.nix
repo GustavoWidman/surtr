@@ -4,6 +4,7 @@
   craneLib,
   craneLibMsrv,
   qemu,
+  symlinkJoin,
 }:
 let
   root = ../.;
@@ -66,19 +67,35 @@ let
         requiredSystemFeatures = lib.optional (stdenv.hostPlatform.efiArch == architecture) "kvm";
         SURTR_ARCH = architecture;
         buildPhaseCargoCommand = ''
-          mkdir programs
-          cp ${surtr}/share/surtr/*.efi ${programs "probe" { }}/share/probe/*.efi programs
-          export SURTR_PROGRAMS=$PWD/programs
+          export SURTR_PROGRAMS=${testbed.programs}
           cargo test --release --locked --package testbed --test boot
         '';
         installPhaseCommand = "touch $out";
       }
     );
 
+  # the programs that `nix/bench.nix` runs machines with
+  testbed = craneLib.buildPackage (
+    args
+    // {
+      pname = "testbed";
+      cargoExtraArgs = "--locked --package testbed";
+      doCheck = false;
+      passthru.programs = symlinkJoin {
+        name = "surtr-programs";
+        paths = [
+          "${surtr}/share/surtr"
+          "${programs "probe" { }}/share/probe"
+        ];
+      };
+    }
+  );
+
   # what `cargo package` may put in the crate. anything else fails the check
   packaged = ''^(\.cargo_vcs_info\.json|Cargo\.(toml|toml\.orig|lock)|LICENSE|readme\.md|src/.*\.rs|art/sword\.txt|fonts/[a-z-]+\.(font|license\.txt)|fonts/bake\.py)$'';
 
   surtr = programs "surtr" {
+    passthru.testbed = testbed;
     passthru.checks = {
       test = craneLib.cargoTest (args // { cargoTestExtraArgs = "--package surtr"; });
       # the oldest compiler that Cargo.toml's rust-version names

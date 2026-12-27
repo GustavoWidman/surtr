@@ -101,6 +101,8 @@ fn path(path: &DevicePath) -> String {
 
 #[uefi::entry]
 fn main() -> Status {
+    #[cfg(target_arch = "x86_64")]
+    crate::stopwatch::start();
     let options = {
         let image = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle()).unwrap();
         say(&format!("started {}", image.file_path().map(path).unwrap_or_default()));

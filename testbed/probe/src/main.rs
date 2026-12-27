@@ -6,6 +6,8 @@
 //! - `set:Name=value` sets a variable of the loader interface that outlives the boot,
 //! - `then:reset`, `then:exit`, `then:fail` and `then:hang` say how it ends. It turns the
 //!   machine off otherwise.
+//!
+//! In the benchmark it stands before the loader instead, and takes the time.
 
 #![cfg_attr(target_os = "uefi", no_main, no_std)]
 
@@ -14,6 +16,8 @@ extern crate alloc;
 
 #[cfg(target_os = "uefi")]
 mod probe;
+#[cfg(all(target_os = "uefi", target_arch = "x86_64"))]
+mod stopwatch;
 
 #[cfg(not(target_os = "uefi"))]
 fn main() {
