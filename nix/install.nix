@@ -9,6 +9,7 @@
   findutils,
   gnugrep,
   gnused,
+  sbctl,
   util-linux,
   surtr,
 }:
@@ -38,6 +39,7 @@ runCommand "surtr-install-${surtr.version}"
           findutils
           gnugrep
           gnused
+          sbctl
           util-linux
         ]
       } \
