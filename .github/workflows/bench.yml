@@ -1,0 +1,40 @@
+name: bench
+
+# Times surtr and other boot loaders starting the same Linux, on demand. The table is in the
+# run's summary, and every sample in its artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: How often each loader starts
+        default: "20"
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: nixbuild/nix-quick-install-action@v34
+      - run: nix build .#bench --print-build-logs
+      - name: Run
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          result/bin/bench "$ROUNDS" times
+          {
+            cat times/table.md
+            printf '\n%s rounds on %s\n' "$ROUNDS" "$(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -n 1)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: times
+          path: times
