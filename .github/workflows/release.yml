@@ -1,0 +1,176 @@
+name: release
+
+# A push to main that brings a version with no release yet is checked, built for each system
+# and pushed to the cache, where surtr-<system> pins the newest build, published to crates.io,
+# then tagged and released at that commit, and stable moves to it. A push that releases
+# nothing, such as a pull request labeled no-release, builds nothing: its checks passed on the
+# pull request.
+#
+# crates.io and the cache trust the workflow file of this name, so a rename has to be made
+# there as well.
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # A failed API request fails the run rather than passing for a missing release, and a
+  # draft counts as a release, as in release-tag.sh.
+  version:
+    name: Find a version to release
+    # Forks and private copies release nothing.
+    if: github.repository == 'GustavoWidman/surtr'
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.find.outputs.release }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(python3 .github/scripts/version.py current)"
+          releases=$(gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100')
+          if jq -es --arg tag "$tag" 'any(.[][]; .tag_name == $tag)' <<< "$releases" > /dev/null; then
+            echo "$tag is already released; nothing to do"
+            printf 'release=false\n' >> "$GITHUB_OUTPUT"
+          else
+            echo "Releasing $tag"
+            printf 'release=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  checked:
+    name: Find a passing check of these files
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if run=$(.github/scripts/checked-tree "$GITHUB_SHA"); then
+            echo "Reusing $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"
+            printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The tests run again only when no pull request passed them with these exact files.
+  check:
+    needs: checked
+    uses: ./.github/workflows/check.yml
+    with:
+      tests: ${{ needs.checked.outputs.run == '' }}
+
+  cache:
+    name: Cache ${{ matrix.system }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+            packages: surtr surtr-install
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+            packages: surtr surtr-install
+          - system: aarch64-darwin
+            runner: macos-15
+            packages: surtr
+    steps:
+      - uses: actions/checkout@v5
+      - uses: nixbuild/nix-quick-install-action@v34
+      - name: Configure the niks3 cache
+        id: cache
+        uses: Mic92/niks3-action@v1
+        with:
+          server-url: https://cache.r3dlust.com
+          substituter: https://cache.r3dlust.com
+          # otherwise the action pushes every path the job builds; only the packages
+          # are published, below
+          skip-push: true
+      - name: Build, publish and pin
+        env:
+          NIKS3_BIN: ${{ steps.cache.outputs.binary-dir }}/niks3
+          NIKS3_AUTH_TOKEN_SCRIPT: ${{ steps.cache.outputs.auth-token-script }}
+          NIKS3_SERVER_URL: https://cache.r3dlust.com
+          PACKAGES: ${{ matrix.packages }}
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          : "${NIKS3_AUTH_TOKEN_SCRIPT:?cache discovery gave no OIDC token command}"
+          for package in $PACKAGES; do
+            nix build ".#$package" --print-build-logs --out-link "result-$package"
+            .github/scripts/publish-cache "$package" "$SYSTEM" "$(readlink "result-$package")"
+          done
+      # what the release offers for download is what the cache serves
+      - if: matrix.system == 'x86_64-linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: programs
+          path: result-surtr/share/surtr/*.efi
+          retention-days: 7
+
+  release:
+    needs: cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      # crates.io trusts this workflow and trades its OIDC token for one that expires when
+      # the job ends, so no crates.io token is stored anywhere
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # cargo publish builds the packaged crate once more before uploading it
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Look the version up on crates.io
+        id: crates-io
+        run: .github/scripts/crates-io >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+        if: steps.crates-io.outputs.published == 'false'
+      - name: Publish to crates.io
+        if: steps.crates-io.outputs.published == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --package surtr
+      - uses: actions/download-artifact@v7
+        with:
+          name: programs
+          path: programs
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: .github/scripts/release-tag.sh programs/*.efi install/surtr-install
+      # The tag, not this run's commit: a rerun finds the release made at an earlier commit.
+      # A plain push only moves stable forward, and the stable ruleset refuses a force-push
+      # or a deletion. A rerun of a release stable has passed leaves it where it is.
+      - name: Move stable to the release
+        run: |
+          tag="v$(python3 .github/scripts/version.py current)"
+          release=$(git rev-parse "refs/tags/$tag^{commit}")
+          if git fetch origin stable && git merge-base --is-ancestor "$release" FETCH_HEAD; then
+            echo "stable already holds $tag"
+          else
+            git push origin "$release:refs/heads/stable"
+          fi
