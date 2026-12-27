@@ -346,27 +346,40 @@ fn finds_windows_on_another_disk() {
 }
 
 #[test]
-fn tells_two_windows_apart_by_their_disks() {
-    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha");
+fn keeps_one_of_two_windows_as_what_starts_by_itself() {
+    let esp = entry(esp("timeout menu-force\ndefault a.conf"), "a.conf", "title Alpha");
     let mut machine = Machine::new(architecture(), &[esp]);
     for size in [0, 100 << 20] {
         let windows = Partition::new(ESP)
             .file("EFI/Microsoft/Boot/bootmgfw.efi", architecture().program("probe"))
             .file("size", vec![1; size]);
-        machine.add_disk(&[windows]);
+        // Partitions have the id of their place on the disk, and these two have to be different.
+        let nothing = Partition::new([7; 16]);
+        machine.add_disk(&if size == 0 { vec![windows] } else { vec![nothing, windows] });
     }
     let mut running = machine.start();
     running.wait_for("> Alpha");
     running.press("down");
-    running.wait_for("> Windows");
+    running.wait_for("> Windows  20 MB disk");
     running.press("down");
-    running.wait_for("> Windows");
-    let output = running.output();
-    let disks = ["20 MB disk", "137 MB disk"];
-    assert!(disks.iter().all(|disk| output.contains(disk)), "{output}");
+    running.wait_for("> Windows  1");
+    running.press("d");
+    running.wait_for("starts by itself");
     running.press("ret");
     let said = running.finish();
     assert_eq!(said.get(0, "LoaderEntrySelected"), Some("auto-windows-2"));
+
+    let mut running = machine.start();
+    running.wait_for("> Windows  1");
+    running.press("d");
+    running.wait_for("loader.conf says what starts");
+    running.press("ret");
+    running.finish();
+
+    let mut running = machine.start();
+    running.wait_for("> Alpha");
+    running.press("ret");
+    running.finish();
 }
 
 /// A machine with an entry, an efi shell that starts by itself, and Windows on another disk.

@@ -56,7 +56,7 @@ versions of the same system share a row, so forty generations of nixos don't pus
 | `enter` | start |
 | `→` `←` | open the versions of a system, and go back |
 | `e` | edit the command line, for one boot |
-| `d` | start this one by itself from now on, or not any more |
+| `d` | start this one by itself from now on, or not any more. the firmware remembers it |
 | `+` `-` | wait longer, or not as long |
 | `i` | show what an entry is made of |
 | `l` `w` `a` `s` | go to linux, windows, macos or the efi shell |
@@ -73,7 +73,7 @@ everything that systemd-boot does, from the efi system partition and from an ext
 
 - the entry files in `loader/entries/`, with `linux`, `uki` or `efi`. any efi program works, so this is also how you'd start another bootloader.
 - unified kernel images in `EFI/Linux/`, with their profiles.
-- windows, macos and an efi shell, which it finds by itself. windows may be on another disk, and if there are two, the menu shows how large the disk of each is.
+- windows, macos and an efi shell, which it finds by itself. windows may be on another disk, and there may be several. each has the name it gives itself, like windows 11, and the size of its disk if two have the same name.
 
 the order is the one of the [boot loader specification](https://uapi-group.org/specifications/specs/boot_loader_specification/), and `default` and `preferred` in `loader.conf` change what starts by itself.
 
@@ -194,6 +194,7 @@ assert_eq!(entries[choice.index].id, "nixos-42.conf");
 │   ├── menu.rs        # what the keys do
 │   ├── entry.rs       # entry files
 │   ├── uki.rs         # unified kernel images
+│   ├── bcd.rs         # what windows calls itself
 │   ├── choose.rs      # the order, and what starts by itself
 │   ├── tries.rs       # boot counting
 │   └── config.rs      # loader.conf
