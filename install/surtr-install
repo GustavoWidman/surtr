@@ -13,6 +13,11 @@ usage: surtr-install [options]
   --programs <path>   the directory with surtrx64.efi and surtraa64.efi
                       (where this script is, if left out)
   --config <file>     a file to put at loader/surtr.conf
+  --sign              sign surtr and the kernels with the keys of sbctl, for Secure Boot. surtr
+                      then starts entries only with the entry files, initrds and device trees
+                      that are there while this runs
+  --nixos             with --sign, trust only what NixOS put on the partition, and compare that
+                      with /nix/store
   --first             put surtr first again if it's in the firmware's list already
   --removable         put surtr at the path that firmware starts by itself, and leave the
                       firmware's list alone
@@ -27,6 +32,8 @@ fail() {
 esp=
 programs=$(dirname "$0")
 config=
+sign=no
+nixos=no
 first=no
 removable=no
 while [ $# -gt 0 ]; do
@@ -40,6 +47,8 @@ while [ $# -gt 0 ]; do
       esac
       shift
       ;;
+    --sign) sign=yes ;;
+    --nixos) nixos=yes ;;
     --first) first=yes ;;
     --removable) removable=yes ;;
     -h | --help)
@@ -90,16 +99,155 @@ put() {
   echo "surtr-install: wrote $2"
 }
 
+# Copies a program with a signature. A file that has it already stays as it is.
+put_signed() {
+  signed=$work/signed.efi
+  rm -f "$signed"
+  [ ! -e "$2" ] || cp "$2" "$signed"
+  if ! sbctl sign --output "$signed" "$1" > "$work/log" 2>&1; then
+    # what was there may be no program at all
+    rm -f "$signed"
+    sbctl sign --output "$signed" "$1" > "$work/log" 2>&1 \
+      || fail "sbctl can't sign $1: $(cat "$work/log")"
+  fi
+  put "$signed" "$2"
+}
+
+# Where NixOS has the original of a file in EFI/nixos, whose name is made of the names of the
+# directory in the store and of the file.
+in_store() {
+  whole=$(basename "$1" .efi)
+  if [ -f "/nix/store/$whole" ]; then
+    echo "/nix/store/$whole"
+    return
+  fi
+  directory=$whole
+  while [ "$directory" != "${directory%-*}" ]; do
+    directory=${directory%-*}
+    file=${whole#"$directory"-}
+    if [ -f "/nix/store/$directory/$file" ]; then
+      echo "/nix/store/$directory/$file"
+      return
+    elif [ -d "/nix/store/$directory" ]; then
+      find -L "/nix/store/$directory" -type f -name "$file" -print -quit
+      return
+    fi
+  done
+}
+
+# Prints where to take a file of the partition from. Fails if it's not to be trusted.
+source_of() {
+  if [ "$nixos" = no ] || [ -e "$esp/EFI/nixos/.extra-files/$1" ]; then
+    echo "$esp/$1"
+    return
+  fi
+  case $1 in
+    # NixOS has just deleted all of these whose content is not its own
+    loader/entries/nixos-*.conf) echo "$esp/$1" ;;
+    EFI/nixos/*)
+      original=$(in_store "$1")
+      if [ -n "$original" ]; then
+        echo "$original"
+      # it makes the ones with secrets anew each time
+      elif echo "$1" | grep -qxE 'EFI/nixos/[0-9a-f]{64}-initrd\.efi'; then
+        echo "$esp/$1"
+      else
+        return 1
+      fi
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# The files that an entry names after one of these words, from the root of the partition.
+named() {
+  sed -n -E "s/^[[:space:]]*($1)[[:space:]]+([^[:space:]]+).*/\\2/p" "$2" \
+    | sed 's|\\|/|g; s|^/*||'
+}
+
 if [ -n "$config" ]; then
   put "$config" "$esp/loader/surtr.conf"
 fi
 
+if [ "$sign" = yes ]; then
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  : > "$work/programs"
+  : > "$work/files"
+  for entry in "$esp"/loader/entries/*.conf; do
+    [ -f "$entry" ] || continue
+    path=${entry#"$esp"/}
+    if ! source_of "$path" > /dev/null; then
+      echo "surtr-install: $path is not from NixOS, so surtr won't start it" >&2
+      continue
+    fi
+    echo "$path" >> "$work/files"
+    named 'linux|uki|efi' "$entry" >> "$work/programs"
+    named 'initrd|devicetree' "$entry" >> "$work/files"
+  done
+  for kind in programs files; do
+    sort -u "$work/$kind" > "$work/sorted"
+    while read -r path; do
+      # an entry may outlive its files
+      [ -f "$esp/$path" ] || continue
+      if ! original=$(source_of "$path"); then
+        echo "surtr-install: $path is not from NixOS, so surtr won't use it" >&2
+      elif [ $kind = programs ]; then
+        put_signed "$original" "$esp/$path"
+      else
+        [ "$original" = "$esp/$path" ] || put "$original" "$esp/$path"
+        (cd "$esp" && b2sum --length 256 -- "$path") >> "$work/sums"
+      fi
+    done < "$work/sorted"
+  done
+  touch "$work/sums"
+
+  # surtr looks for the list by the hash that is in surtr itself. A new list has a new name, so
+  # the surtr that is there has its own until it's replaced.
+  seal=$(b2sum --length 256 < "$work/sums" | cut -d ' ' -f 1)
+  list=$esp/EFI/surtr/$seal.sums
+  put "$work/sums" "$list"
+  mark='#### surtr seal: '
+  at=$(grep -abo "$mark" "$program" | cut -d : -f 1)
+  case $at in
+    '' | *[!0-9]*) fail "$program has no place for a seal" ;;
+  esac
+  cp "$program" "$work/surtr.efi"
+  chmod u+w "$work/surtr.efi"
+  printf %s "$seal" \
+    | dd of="$work/surtr.efi" bs=1 seek=$((at + ${#mark})) conv=notrunc status=none
+  program=$work/surtr.efi
+fi
+
+put_surtr() {
+  if [ "$sign" = yes ]; then
+    put_signed "$program" "$1"
+  else
+    put "$program" "$1"
+  fi
+}
+
+holds() {
+  grep -qs "LoaderInfo: $1 " "$2"
+}
+
+# Firmware starts this one if it has lost its list. systemd-boot stays without a signature,
+# since it would start any initrd with any command line.
+fallback=$esp/EFI/BOOT/BOOT$(echo "$name" | tr '[:lower:]' '[:upper:]').EFI
+if [ "$removable" = yes ] || holds surtr "$fallback" \
+  || { [ "$sign" = yes ] && holds systemd-boot "$fallback"; }; then
+  put_surtr "$fallback"
+fi
+if [ "$removable" = no ]; then
+  put_surtr "$esp/EFI/surtr/surtr$name.efi"
+fi
+for old in "$esp"/EFI/surtr/*.sums; do
+  [ "$old" = "${list:-}" ] || rm -f "$old"
+done
 if [ "$removable" = yes ]; then
-  put "$program" "$esp/EFI/BOOT/BOOT$(echo "$name" | tr '[:lower:]' '[:upper:]').EFI"
   exit
 fi
 
-put "$program" "$esp/EFI/surtr/surtr$name.efi"
 if [ ! -d /sys/firmware/efi/efivars ] || ! listed=$(efibootmgr --verbose); then
   fail "the firmware's list can't be changed from here; use --removable"
 fi
