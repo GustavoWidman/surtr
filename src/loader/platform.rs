@@ -16,6 +16,7 @@ use uefi::{
     system,
     table::cfg::ConfigTableEntry,
 };
+use uefi_raw::protocol::pci::io::{PciIoProtocol, PciIoProtocolWidth};
 
 use super::disk::{Pages, Volume, protocol};
 
@@ -149,6 +150,38 @@ pub fn start_drivers(volume: &mut Volume) {
         let handles = boot::locate_handle_buffer(boot::SearchType::AllHandles);
         for &handle in handles.iter().flat_map(|handles| handles.iter()) {
             // Most handles are no devices.
+            let _ = boot::connect_controller(handle, &[], None, true);
+        }
+    }
+}
+
+/// A device on the PCI bus.
+#[repr(transparent)]
+#[unsafe_protocol(PciIoProtocol::GUID)]
+struct PciDevice(PciIoProtocol);
+
+impl PciDevice {
+    /// Whether disks are connected to it.
+    fn is_storage(&mut self) -> bool {
+        // The class is the highest byte of the third word.
+        const CLASS: u32 = 8;
+        const STORAGE: u32 = 1;
+        let mut word = 0u32;
+        // SAFETY: There is room for the one word that it reads.
+        let status = unsafe {
+            let read = self.0.pci.read;
+            read(&mut self.0, PciIoProtocolWidth::UINT32, CLASS, 1, (&raw mut word).cast())
+        };
+        status.is_success() && word >> 24 == STORAGE
+    }
+}
+
+/// Has the firmware look for all disks. One that wants to be quick only looks for the disk that
+/// it starts from.
+pub fn wake_disks() {
+    for handle in boot::find_handles::<PciDevice>().unwrap_or_default() {
+        if protocol::<PciDevice>(handle).is_ok_and(|mut device| device.is_storage()) {
+            // It does nothing for disks that are there already.
             let _ = boot::connect_controller(handle, &[], None, true);
         }
     }

@@ -79,6 +79,10 @@ pub struct Machine {
     pub arguments: Vec<String>,
     /// Whether anything may be written to the disks.
     pub writable: bool,
+    /// How many of the disks the firmware is told to start from. It doesn't look for any others
+    /// then, as one that wants to be quick. If it's told of none, it looks for all disks, and
+    /// keeps to its own boot order.
+    pub told: usize,
     /// Whether there is a serial port, which the firmware shows its console on as well.
     pub serial: bool,
     /// The files with another firmware's code and with its first variables.
@@ -103,6 +107,7 @@ impl Machine {
             disks: Vec::new(),
             arguments: Vec::new(),
             writable: true,
+            told: usize::MAX,
             serial: true,
             firmware: None,
         };
@@ -177,7 +182,11 @@ impl Machine {
                     path.display()
                 ))
                 .arg("-device")
-                .arg(format!("virtio-blk-pci,drive=disk{index},bootindex={index}"));
+                .arg(if index < self.told {
+                    format!("virtio-blk-pci,drive=disk{index},bootindex={index}")
+                } else {
+                    format!("virtio-blk-pci,drive=disk{index}")
+                });
         }
         command.args(&self.arguments);
         let mut child =
