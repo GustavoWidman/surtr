@@ -111,22 +111,6 @@ impl<'a> Row<'a> {
     }
 }
 
-impl<'a> View<'a> {
-    /// What stays while `entry` starts.
-    pub fn starting(entry: &'a Entry) -> View<'a> {
-        View {
-            system: None,
-            // Whether it failed before doesn't matter to whoever starts it.
-            rows: alloc::vec![Row { failed: false, ..Row::new(entry, 1) }],
-            selected: 0,
-            starts_in: None,
-            notice: None,
-            hints: Vec::new(),
-            panel: None,
-        }
-    }
-}
-
 /// What covers the rows of the menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Panel<'a> {

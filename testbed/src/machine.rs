@@ -407,6 +407,11 @@ impl Picture {
         encoder.set_color(png::ColorType::Rgb);
         encoder.write_header().unwrap().write_image_data(&self.pixels).unwrap();
     }
+
+    /// Whether there is nothing on it.
+    pub fn is_black(&self) -> bool {
+        self.pixels.iter().all(|&value| value == 0)
+    }
 }
 
 /// What the probes said, one after the other.

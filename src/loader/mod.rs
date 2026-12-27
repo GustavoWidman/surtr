@@ -386,6 +386,9 @@ impl Loader {
             Err(_) => self.report.counted = Counted::Failed,
         }
 
+        if let Some(screens) = &mut self.screens {
+            screens.go_dark();
+        }
         let Found { entry, volume, .. } = &self.found[start.entry];
         let volume = &mut self.volumes[*volume];
         let options = start.options.as_deref();
@@ -409,9 +412,6 @@ impl Loader {
             let _ = variables::keep(variables::LAST_BOOTED, Some(&entry.id));
         }
 
-        if let Some(screens) = &mut self.screens {
-            screens.hand_over(entry);
-        }
         // A system that hangs before it has a watchdog of its own restarts the machine.
         let _ = boot::set_watchdog_timer(5 * 60, 0x10000, None);
         variables::set_time(cstr16!("LoaderTimeExecUSec"), clock::now());

@@ -383,16 +383,19 @@ fn keeps_one_of_two_windows_as_what_starts_by_itself() {
 }
 
 #[test]
-fn shows_the_menu_on_every_screen() {
-    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha");
+fn shows_the_menu_on_every_screen_and_leaves_them_black() {
+    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha\noptions then:hang");
     let mut machine = Machine::new(architecture(), &[esp]);
     let card = "virtio-gpu-pci,id=other,xres=1920,yres=1080";
     machine.arguments.extend(["-device", card].map(String::from));
     let mut running = machine.start();
     running.wait_for("> Alpha");
     let shown = [running.screenshot(), running.screenshot_of("other")];
-    assert!(shown[0].pixels.iter().any(|&value| value != 0));
+    assert!(!shown[0].is_black());
     assert_eq!(shown[0], shown[1]);
+    running.press("ret");
+    running.wait_for("probe: done");
+    assert!(running.screenshot().is_black() && running.screenshot_of("other").is_black());
 }
 
 /// A machine with an entry, an efi shell that starts by itself, and Windows on another disk.

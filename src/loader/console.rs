@@ -164,6 +164,16 @@ impl Screen {
         self.show(area);
     }
 
+    /// Makes everything black.
+    pub fn go_dark(&mut self) {
+        let (width, height) = self.size();
+        let dims = (width as usize, height as usize);
+        for output in &mut self.outputs {
+            let color = BltPixel::new(0, 0, 0);
+            let _ = output.blt(BltOp::VideoFill { color, dest: (0, 0), dims });
+        }
+    }
+
     fn show(&mut self, area: Area) {
         if area.width <= 0 || area.height <= 0 {
             return;
