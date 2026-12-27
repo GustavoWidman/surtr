@@ -11,7 +11,7 @@ use core::{
     time::Duration,
 };
 
-use surtr::Sha256;
+use surtr::Blake2b;
 use uefi::{
     CStr16, CString16, Guid, Status, boot, guid,
     proto::{
@@ -115,9 +115,7 @@ fn main() -> Status {
     }
     match initrd() {
         Some(bytes) => {
-            let mut hash = Sha256::default();
-            hash.update(&bytes);
-            say(&format!("initrd={} {}", bytes.len(), hex(&hash.finish())));
+            say(&format!("initrd={} {}", bytes.len(), hex(&Blake2b::hash(&bytes))));
         }
         None => say("no initrd"),
     }
