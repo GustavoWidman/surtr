@@ -185,7 +185,8 @@ impl Machine {
         let commands = child.stdin.take().unwrap();
         let answers = BufReader::new(child.stdout.take().unwrap());
         let directory = self.directory.clone();
-        let mut running = Running { child, commands, answers, serial, directory, seen: 0 };
+        let kvm = accelerator == "kvm";
+        let mut running = Running { child, commands, answers, serial, directory, kvm, seen: 0 };
         running.answer();
         running.ask("qmp_capabilities", "{}");
         running
@@ -208,23 +209,37 @@ pub struct Running {
     answers: BufReader<std::process::ChildStdout>,
     serial: PathBuf,
     directory: PathBuf,
+    /// Whether KVM runs its processor.
+    kvm: bool,
+    /// How much of what it said was waited for.
     seen: usize,
 }
 
 /// Emulated machines on a busy computer take a while.
 const PATIENCE: Duration = Duration::from_secs(120);
 
+/// How long a machine may say nothing before it is woken.
+const QUIET: Duration = Duration::from_secs(2);
+
 impl Running {
-    fn answer(&mut self) -> String {
+    /// The next answer of QEMU, or nothing if it ended.
+    fn next_answer(&mut self) -> Option<String> {
         loop {
             let mut line = String::new();
             if self.answers.read_line(&mut line).unwrap() == 0 {
-                panic!("QEMU ended. The machine said:\n{}", self.output());
+                return None;
             }
             // Events come in between.
             if !line.contains("\"event\"") {
-                return line;
+                return Some(line);
             }
+        }
+    }
+
+    fn answer(&mut self) -> String {
+        match self.next_answer() {
+            Some(answer) => answer,
+            None => panic!("QEMU ended. The machine said:\n{}", self.output()),
         }
     }
 
@@ -271,21 +286,52 @@ impl Running {
         String::from_utf8_lossy(&fs::read(&self.serial).unwrap()).into_owned()
     }
 
-    /// Waits until `text` is on the serial port, after what it waited for before.
-    pub fn wait_for(&mut self, text: &str) {
+    /// Looks again and again until there is something to see, or patience ends.
+    fn look<T>(&mut self, mut see: impl FnMut(&mut Running) -> Option<T>) -> Option<T> {
         let start = Instant::now();
-        loop {
-            let output = self.output();
-            let rest = output.get(self.seen..).unwrap_or_default();
-            if let Some(at) = rest.find(text) {
-                self.seen += at + text.len();
-                return;
+        let mut said = (start, 0);
+        while start.elapsed() < PATIENCE {
+            if let Some(seen) = see(self) {
+                return Some(seen);
             }
-            let ended = self.ended();
-            if ended || start.elapsed() > PATIENCE {
-                panic!("The machine never said {text:?}. It said:\n{output}");
+            let length = fs::metadata(&self.serial).unwrap().len();
+            if length != said.1 {
+                said = (Instant::now(), length);
+            } else if self.kvm && said.0.elapsed() > QUIET {
+                self.wake();
+                said.0 = Instant::now();
             }
             thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    /// Asks for the state of the processor. After a restart, QEMU 11.1 can leave a processor of
+    /// KVM asleep until something does.
+    fn wake(&mut self) {
+        let ask =
+            r#"{"execute":"human-monitor-command","arguments":{"command-line":"info registers"}}"#;
+        // The machine may turn itself off meanwhile.
+        if writeln!(self.commands, "{ask}").is_ok() {
+            self.next_answer();
+        }
+    }
+
+    /// Waits until `text` is on the serial port, after what it waited for before.
+    pub fn wait_for(&mut self, text: &str) {
+        let found = self.look(|machine| {
+            // In this order, so that what it says last counts.
+            let ended = machine.ended();
+            let output = machine.output();
+            let rest = output.get(machine.seen..).unwrap_or_default();
+            match rest.find(text) {
+                Some(at) => Some(Some(machine.seen + at + text.len())),
+                None => ended.then_some(None),
+            }
+        });
+        match found.flatten() {
+            Some(end) => self.seen = end,
+            None => panic!("The machine never said {text:?}. It said:\n{}", self.output()),
         }
     }
 
@@ -296,12 +342,8 @@ impl Running {
 
     /// Waits until the machine turns itself off, and gives back what the probes said.
     pub fn finish(mut self) -> Said {
-        let start = Instant::now();
-        while !self.ended() {
-            if start.elapsed() > PATIENCE {
-                panic!("The machine didn't turn itself off. It said:\n{}", self.output());
-            }
-            thread::sleep(Duration::from_millis(20));
+        if self.look(|machine| machine.ended().then_some(())).is_none() {
+            panic!("The machine didn't turn itself off. It said:\n{}", self.output());
         }
         let mut rest = String::new();
         let _ = self.answers.read_to_string(&mut rest);

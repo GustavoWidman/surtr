@@ -42,10 +42,30 @@
     };
 
   testScript = ''
+    import threading
+
     def variable(node, name):
         guid = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
         path = f"/sys/firmware/efi/efivars/{name}-{guid}"
         return node.succeed(f"tail -c +5 {path} | tr -d '\\0'").strip()
+
+    # after a restart, QEMU 11.1 can leave a processor of KVM asleep until something asks for
+    # its state
+    def restarted(node):
+        up = threading.Event()
+
+        def wake():
+            while not up.wait(2):
+                node.send_monitor_command("info registers")
+
+        node.reboot()
+        waking = threading.Thread(target=wake)
+        waking.start()
+        try:
+            started_by_surtr(node)
+        finally:
+            up.set()
+            waking.join()
 
     def started_by_surtr(node):
         node.wait_for_unit("multi-user.target")
@@ -86,18 +106,15 @@
         # its name without the tries that are left
         other = path.split("/")[-1].removesuffix(".conf").split("+")[0] + ".conf"
         machine.succeed(f"bootctl set-oneshot {other}")
-        machine.reboot()
-        started_by_surtr(machine)
+        restarted(machine)
         machine.succeed("test -e /etc/other")
-        machine.reboot()
-        started_by_surtr(machine)
+        restarted(machine)
         machine.fail("test -e /etc/other")
 
     with subtest("without variables, surtr is where firmware looks by itself"):
         started_by_surtr(stick)
         stick.succeed("/run/current-system/bin/switch-to-configuration boot >&2")
         stick.succeed("grep -a 'LoaderInfo: surtr' /boot/EFI/BOOT/BOOTX64.EFI")
-        stick.reboot()
-        started_by_surtr(stick)
+        restarted(stick)
   '';
 }
