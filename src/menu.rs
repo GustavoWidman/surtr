@@ -106,7 +106,7 @@ impl<'a> Row<'a> {
             label: entry.label(),
             versions,
             failed: entry.tries.is_some_and(|tries| tries.left == 0),
-            tool: !entry.kind.is_system(),
+            tool: entry.is_tool(),
         }
     }
 }
@@ -188,7 +188,7 @@ impl<'a> Menu<'a> {
             }
         }
         // Tools go below the systems.
-        systems.sort_by_key(|system| !entries[system.versions[0]].kind.is_system());
+        systems.sort_by_key(|system| entries[system.versions[0]].is_tool());
         let mut first = 0;
         for (index, system) in systems.iter_mut().enumerate() {
             if let Some(shown) = system.versions.iter().position(|&version| version == start) {

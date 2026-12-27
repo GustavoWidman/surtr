@@ -109,8 +109,9 @@ pub fn order(a: &Entry, b: &Entry) -> Ordering {
 /// 3. the default one, tries or not,
 /// 4. the first that is a system.
 ///
-/// For 2 and 3 a variable goes before `loader.conf`. That is how systemd-boot does it. What it
-/// doesn't have is [`Entry::passed_over`]: an entry whose try could not be written to disk
+/// For 2 and 3 a variable goes before `loader.conf`. That is how systemd-boot does it, but for
+/// two things. It takes a [tool](Entry::is_tool) for a system, so memtest86 may come first in 4.
+/// And it doesn't have [`Entry::passed_over`]: an entry whose try could not be written to disk
 /// would start for ever if it's broken, so 2 to 4 leave it out.
 pub fn choose<E: AsRef<Entry>>(
     entries: &[E],
@@ -139,7 +140,10 @@ pub fn choose<E: AsRef<Entry>>(
         (default(config.default.as_ref()), Why::Default),
         (
             position(entries, |entry| {
-                !entry.passed_over && entry.kind.starts_by_itself() && is_main_profile(entry)
+                !entry.passed_over
+                    && entry.kind.starts_by_itself()
+                    && !entry.is_tool()
+                    && is_main_profile(entry)
             }),
             Why::First,
         ),
@@ -150,7 +154,7 @@ pub fn choose<E: AsRef<Entry>>(
 
 /// The entry for the menu to start on when [`choose`] finds none to start by itself.
 pub fn fallback<E: AsRef<Entry>>(entries: &[E]) -> usize {
-    position(entries, |entry| entry.kind.is_system() && is_main_profile(entry)).unwrap_or(0)
+    position(entries, |entry| !entry.is_tool() && is_main_profile(entry)).unwrap_or(0)
 }
 
 fn position<E: AsRef<Entry>>(entries: &[E], wanted: impl Fn(&Entry) -> bool) -> Option<usize> {
@@ -350,5 +354,16 @@ mod tests {
             chosen(&entries, "default os.efi@1", &Variables::default()),
             ("os.efi@1".into(), Why::Default)
         );
+    }
+
+    #[test]
+    fn starts_no_tool_unless_it_is_named() {
+        let tool = Entry::parse("memtest.conf", "efi /memtest.efi\nsort-key a", "x64").unwrap();
+        let entries = [tool.clone(), entry("os.conf", "sort-key b")];
+        let variables = Variables::default();
+        assert_eq!(chosen(&entries, "", &variables), ("os.conf".into(), Why::First));
+        let named = ("memtest.conf".into(), Why::Default);
+        assert_eq!(chosen(&entries, "default memtest.conf", &variables), named);
+        assert_eq!(choose(&[tool], &Config::default(), &variables), None);
     }
 }

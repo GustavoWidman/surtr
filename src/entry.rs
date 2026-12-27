@@ -213,6 +213,17 @@ impl Entry {
         Ok(entry)
     }
 
+    /// Whether it's a tool and not a system. An entry file can name either, so the program tells:
+    /// memtest86, the EFI shell and netboot.xyz are what distributions offer to add.
+    pub fn is_tool(&self) -> bool {
+        const TOOLS: [&str; 3] = ["memtest", "shell", "netboot"];
+        let file = self.program.rsplit('\\').next().unwrap_or_default();
+        match self.kind {
+            Kind::Linux | Kind::Efi => TOOLS.iter().any(|tool| starts_with(file, tool)),
+            kind => !kind.is_system(),
+        }
+    }
+
     /// The name and what tells it from the others of that name. Systems that keep several
     /// versions often put the version in parentheses behind the title.
     ///
@@ -313,6 +324,22 @@ sort-key nixos";
         assert_eq!(parse("a.conf", "linux /a\nefi /b"), Err(Invalid::Conflicting));
         assert_eq!(parse("a.conf", "linux /a\narchitecture x64"), Err(Invalid::OtherArchitecture));
         assert!(parse("a.conf", "linux /a\nlinux /b\narchitecture AA64").is_ok());
+    }
+
+    #[test]
+    fn tells_tools_from_systems() {
+        for (kind, program, is_tool) in [
+            (Kind::Efi, "\\EFI\\memtest86\\memtest86.efi", true),
+            (Kind::Linux, "\\MemTest86+\\memtest.bin", true),
+            (Kind::Efi, "\\shellx64.efi", true),
+            (Kind::Efi, "\\EFI\\netbootxyz\\netboot.xyz.efi", true),
+            (Kind::Efi, "\\EFI\\Microsoft\\Boot\\bootmgfw.efi", false),
+            (Kind::Linux, "\\EFI\\shell\\vmlinuz", false),
+            (Kind::Windows, "", false),
+            (Kind::Firmware, "", true),
+        ] {
+            assert_eq!(Entry::new("id", kind, program).is_tool(), is_tool, "{program}");
+        }
     }
 
     #[test]
