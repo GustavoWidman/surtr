@@ -37,6 +37,7 @@ mod entry;
 mod pattern;
 mod text;
 mod tries;
+pub mod uki;
 mod version;
 
 pub use choose::{Choice, Variables, Why, choose, fallback, order};
