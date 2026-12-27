@@ -154,7 +154,7 @@ fn goes_on_with_the_next_entry_if_one_is_broken() {
     let esp = esp("timeout 0").file("broken.efi", "MZ, but nothing else");
     let esp = entry(esp, "a.conf", "sort-key a\ninitrd /missing.img")
         .file("loader/entries/b.conf", "sort-key b\nlinux /broken.efi");
-    let esp = entry(esp, "c.conf", "sort-key c\noptions then:fail");
+    let esp = entry(esp, "c+2.conf", "sort-key c\noptions then:fail");
     let esp = entry(esp, "d.conf", "sort-key d");
     let machine = Machine::new(architecture(), &[esp]);
     let said = machine.start().finish();
@@ -165,6 +165,10 @@ fn goes_on_with_the_next_entry_if_one_is_broken() {
     let skipped: Vec<_> = report.skipped.iter().map(|(entry, _)| entry.as_str()).collect();
     assert_eq!(skipped, ["a.conf", "b.conf", "c.conf"]);
     assert!(report.skipped[0].1.contains("missing.img"), "{report:?}");
+    // By this the system marks an entry as one that works, and it isn't the one that failed.
+    let counted = "\\loader\\entries\\c+1-1.conf";
+    assert_eq!(said.get(0, "LoaderBootCountPath"), Some(counted));
+    assert_eq!(said.get(1, "LoaderBootCountPath"), None);
 }
 
 #[test]
@@ -315,6 +319,38 @@ fn finds_windows_on_another_disk() {
     let said = running.finish();
     assert_eq!(said.started(), ["\\EFI\\Microsoft\\Boot\\bootmgfw.efi"]);
     assert_eq!(said.get(0, "seed"), None);
+}
+
+/// A machine with an entry, an efi shell that starts by itself, and Windows on another disk.
+fn machine_with_windows(settings: &str) -> Machine {
+    let shell = format!("shell{}.efi", architecture().name());
+    let esp =
+        entry(esp(settings), "a.conf", "title Alpha").file(&shell, architecture().program("probe"));
+    let mut machine = Machine::new(architecture(), &[esp]);
+    let windows = Partition::new(ESP)
+        .file("EFI/Microsoft/Boot/bootmgfw.efi", architecture().program("probe"));
+    machine.add_disk(&[windows]);
+    machine
+}
+
+#[test]
+fn starts_a_system_whose_letter_is_held_down() {
+    let machine = machine_with_windows("timeout 0");
+    let mut running = machine.start();
+    running.hold("w", "probe: started");
+    let said = running.finish();
+    assert_eq!(said.started(), ["\\EFI\\Microsoft\\Boot\\bootmgfw.efi"]);
+    assert_eq!(said.get(0, "LoaderTimeMenuUSec"), None);
+}
+
+#[test]
+fn shows_the_menu_if_another_key_is_held_down() {
+    let machine = machine_with_windows("timeout 0\ndefault auto-efi-shell");
+    let mut running = machine.start();
+    running.hold("z", "> efi shell");
+    running.press("ret");
+    let shell = format!("\\shell{}.efi", architecture().name());
+    assert_eq!(running.finish().started(), [shell]);
 }
 
 #[test]

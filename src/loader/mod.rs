@@ -141,8 +141,9 @@ impl Loader {
         };
         if loader.shows_menu() || loader.asks_for_elsewhere() {
             loader.look_elsewhere();
+        } else {
+            loader.list();
         }
-        loader.list();
         Ok(loader)
     }
 
@@ -164,11 +165,16 @@ impl Loader {
         })
     }
 
+    /// Adds what is on other partitions, once. This moves the entries that are behind it.
     fn look_elsewhere(&mut self) {
-        if self.config.auto_entries && !self.looked_elsewhere {
-            find::elsewhere(&mut self.volumes, &mut self.found);
+        if self.looked_elsewhere {
+            return;
         }
         self.looked_elsewhere = true;
+        if self.config.auto_entries {
+            find::elsewhere(&mut self.volumes, &mut self.found);
+        }
+        self.list();
     }
 
     /// Tells the system which entries there are.
@@ -187,6 +193,14 @@ impl Loader {
         let mut uncounted: Option<Choice> = None;
         let mut counted = false;
         loop {
+            if !asks && uncounted.is_none() && self.choose().is_none() {
+                // With nothing to start by itself, someone has to say what to do.
+                asks = true;
+                self.timeout = Timeout::Forced;
+            }
+            if asks {
+                self.look_elsewhere();
+            }
             let choice = self.choose();
             let start = match choice {
                 // One that is started without a count is better than none.
@@ -204,12 +218,9 @@ impl Loader {
                     }
                 },
                 _ => {
-                    // With nothing to start by itself, someone has to say what to do.
                     if choice.is_none() {
                         self.timeout = Timeout::Forced;
                     }
-                    self.look_elsewhere();
-                    self.list();
                     match self.ask(choice, notice.take()) {
                         Ok(start) => start,
                         Err(status) => return status,
@@ -221,7 +232,11 @@ impl Loader {
             let picked = why == Why::Picked;
             let name = self.found[index].entry.label().name.to_string();
             let failure = self.start(start);
-            counted |= self.report.counted == Counted::Yes;
+            if self.report.counted == Counted::Yes {
+                counted = true;
+                // The next one must not have the system say that this one worked.
+                let _ = variables::keep(variables::BOOT_COUNT_PATH, None);
+            }
             // Whatever is asked for once is only tried once.
             self.variables.one_shot = None;
             // The program may have drawn over everything.
@@ -279,8 +294,12 @@ impl Loader {
                 if letter(&self.found[start.entry]) {
                     return Some(start);
                 }
-                let entry = self.found.iter().position(letter)?;
-                return Some(Start::new(entry, Why::Picked));
+                let mut entry = self.found.iter().position(letter);
+                if entry.is_none() {
+                    self.look_elsewhere();
+                    entry = self.found.iter().position(letter);
+                }
+                return Some(Start::new(entry?, Why::Picked));
             }
             let reads = start.files.as_mut().is_some_and(Files::step);
             if !reads {
@@ -400,7 +419,7 @@ impl Loader {
             .rename(&format!("{directory}\\{name}"), &next.to_string())
             .map_err(|error| reason(error.status()))?;
         // The system finds the file by this to say that the boot worked.
-        variables::set(cstr16!("LoaderBootCountPath"), &path);
+        variables::set(variables::BOOT_COUNT_PATH, &path);
         if entry.kind == Kind::BundledUki {
             entry.program = path;
         }
