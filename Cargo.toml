@@ -3,7 +3,7 @@ members = ["testbed", "testbed/probe"]
 
 [package]
 name = "surtr"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "A small, fast UEFI bootloader with a menu that's nice to look at, compatible with systemd-boot"
