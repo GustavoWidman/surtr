@@ -367,8 +367,7 @@ impl Volume {
     /// The GUID of the partition, as text.
     pub fn partition(&self) -> Option<String> {
         let device = protocol::<DevicePath>(self.handle).ok()?;
-        let id = hard_drive(&device)?.1;
-        Some(uefi::Guid::from_bytes(id).to_string().to_lowercase())
+        Some(partition_name(hard_drive(&device)?.1))
     }
 
     /// The bytes that the whole disk holds.
@@ -395,6 +394,11 @@ impl Volume {
         path.extend(END);
         Volume::open(locate::<SimpleFileSystem>(&path)?).ok()
     }
+}
+
+/// The GUID of a partition as text.
+pub fn partition_name(id: [u8; 16]) -> String {
+    uefi::Guid::from_bytes(id).to_string().to_lowercase()
 }
 
 /// The node that ends a path.

@@ -5,7 +5,7 @@
 use surtr::{Blake2b, Counted, Report, Why};
 use testbed::{
     disk::{self, ESP, Partition, XBOOTLDR},
-    machine::{Architecture, Machine, Said},
+    machine::{Architecture, Machine, Running, Said},
 };
 
 fn architecture() -> Architecture {
@@ -394,6 +394,42 @@ fn wakes_the_disks_that_the_firmware_left_alone() {
     running.wait_for("> Windows");
     running.press("ret");
     assert_eq!(running.finish().started(), ["\\EFI\\Microsoft\\Boot\\bootmgfw.efi"]);
+}
+
+#[test]
+fn lists_windows_in_the_order_of_the_firmware_and_tools_last() {
+    let second = "02020202-0202-0202-0202-020202020202";
+    let esp = entry(
+        esp("timeout menu-force"),
+        "a.conf",
+        &format!("title Alpha\noptions boots:{second} then:reset"),
+    );
+    let esp = esp
+        .file("EFI/memtest86/memtest86.efi", architecture().program("probe"))
+        .file("loader/entries/memtest86.conf", "title memtest86\nefi /EFI/memtest86/memtest86.efi");
+    let mut machine = Machine::new(architecture(), &[esp]);
+    machine.add_disk(&[windows(0)]);
+    // The id of a partition is its place on the disk.
+    machine.add_disk(&[Partition::new([7; 16]), windows(100 << 20)]);
+    machine.told = 0;
+
+    let rows = |running: &mut Running, sizes: [&str; 2]| {
+        running.wait_for("> Alpha");
+        for size in sizes {
+            running.wait_for(&format!("Windows  {size}"));
+        }
+        running.wait_for("memtest86");
+        running.wait_for("firmware setup");
+    };
+    let mut running = machine.start();
+    rows(&mut running, ["20 MB disk", "1"]);
+    running.press("ret");
+    rows(&mut running, ["1", "20 MB disk"]);
+    running.press("down");
+    running.wait_for("> Windows  1");
+    running.press("ret");
+    let said = running.finish();
+    assert_eq!(said.get(1, "LoaderEntrySelected"), Some("auto-windows-2"), "the ids stay");
 }
 
 #[test]

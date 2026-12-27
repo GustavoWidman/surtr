@@ -33,6 +33,7 @@ extern crate alloc;
 
 pub mod bcd;
 mod blake2b;
+pub mod boot_option;
 mod choose;
 mod config;
 pub mod draw;
