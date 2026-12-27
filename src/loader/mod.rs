@@ -411,6 +411,7 @@ impl Loader {
         if remembers && is_news && start.why != Why::OneShot {
             let _ = variables::keep(variables::LAST_BOOTED, Some(&entry.id));
         }
+        variables::remember(entry);
 
         // A system that hangs before it has a watchdog of its own restarts the machine.
         let _ = boot::set_watchdog_timer(5 * 60, 0x10000, None);

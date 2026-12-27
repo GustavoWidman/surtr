@@ -369,8 +369,11 @@ fn keeps_one_of_two_windows_as_what_starts_by_itself() {
     running.press("ret");
     running.finish();
 
+    // Behind the default comes what was started last.
     let mut running = machine.start();
     running.wait_for("> Alpha");
+    running.wait_for("Windows  1");
+    running.wait_for("Windows  20 MB disk");
     running.press("ret");
     running.finish();
 }
@@ -491,9 +494,9 @@ fn remembers_what_is_set_in_the_menu() {
     running.wait_for("starts by itself");
     running.press("ret");
     running.wait_for("probe: done");
-    // The next boot begins on it.
+    // The next boot begins on it, and lists it first.
     running.wait_for("> Beta");
-    running.press("up");
+    running.press("down");
     running.wait_for("> Alpha");
     running.press("ret");
     let said = running.finish();
