@@ -33,6 +33,7 @@ extern crate alloc;
 
 mod choose;
 mod config;
+pub mod draw;
 mod entry;
 pub mod gpt;
 pub mod menu;

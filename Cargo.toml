@@ -9,7 +9,11 @@ repository = "https://github.com/GustavoWidman/surtr"
 readme = "readme.md"
 keywords = ["bootloader", "uefi", "boot", "nixos", "no-std"]
 categories = ["embedded", "no-std", "os"]
-include = ["/src", "/LICENSE", "/readme.md"]
+include = ["/src", "/fonts", "/LICENSE", "/readme.md"]
+
+# The tests draw whole screens.
+[profile.dev]
+opt-level = 1
 
 [profile.release]
 opt-level = "s"
