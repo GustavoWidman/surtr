@@ -4,9 +4,9 @@ use alloc::{string::String, vec::Vec};
 use core::time::Duration;
 
 use surtr::{
-    ConsoleMode, Entry,
+    ConsoleMode,
     draw::{self, Look},
-    menu::{Menu, Request, Settings, View},
+    menu::{Menu, Request, Settings},
 };
 use uefi::{
     Event,
@@ -71,14 +71,13 @@ impl Screens {
         self.fire.next = before + PICTURE.max(took * 4);
     }
 
-    /// Leaves the name of what starts, and the burning sword, for the system to draw over.
-    pub fn hand_over(&mut self, entry: &Entry) {
-        let view = View::starting(entry);
+    /// Leaves nothing but black. A system can take seconds until it draws something, and a fire
+    /// that doesn't move looks like a machine that hangs.
+    pub fn go_dark(&mut self) {
         for screen in &mut self.screens {
-            screen.write(&view);
-            screen.burn((clock::now() / 1000) as u32, draw::FULL);
+            screen.go_dark();
         }
-        self.terminals.write(Some(&view));
+        self.terminals.write(None);
     }
 
     /// Takes everything away.
