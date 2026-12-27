@@ -137,8 +137,17 @@ impl core::error::Error for Invalid {}
 pub struct Label<'a> {
     /// The name, which several versions of a system share.
     pub name: &'a str,
+    /// The kernel that it runs on, if that isn't its usual one. Only Epitaph's entries say so.
+    pub kernel: Option<&'a str>,
     /// What tells this entry from the others of the name.
     pub detail: Option<&'a str>,
+}
+
+impl Label<'_> {
+    /// The name of the kernel in small letters, without its version.
+    pub fn kernel_name(&self) -> Option<String> {
+        Some(self.kernel?.split(' ').next()?.to_lowercase())
+    }
 }
 
 impl Entry {
@@ -213,13 +222,24 @@ impl Entry {
 
     /// The name and what tells it from the others of that name. Systems that keep several
     /// versions often put the version in parentheses behind the title.
+    ///
+    /// Epitaph runs other systems, and puts their whole title there: `Epitaph 0.277.1 (NixOS
+    /// (Generation 42))` is NixOS on the kernel `Epitaph 0.277.1`.
     pub fn label(&self) -> Label<'_> {
+        let version = self.version.as_deref();
         let Some(title) = self.title.as_deref().filter(|title| !title.is_empty()) else {
-            return Label { name: &self.id, detail: self.version.as_deref() };
+            return Label { name: &self.id, kernel: None, detail: version };
         };
-        match in_parentheses(title) {
-            Some((name, detail)) => Label { name, detail: Some(detail) },
-            None => Label { name: title, detail: self.version.as_deref() },
+        let split = |title| match in_parentheses(title) {
+            Some((name, detail)) => (name, Some(detail)),
+            None => (title, None),
+        };
+        match split(title) {
+            (kernel, Some(system)) if kernel.split(' ').next() == Some("Epitaph") => {
+                let (name, detail) = split(system);
+                Label { name, kernel: Some(kernel), detail: detail.or(version) }
+            }
+            (name, detail) => Label { name, kernel: None, detail: detail.or(version) },
         }
     }
 }
@@ -284,6 +304,7 @@ sort-key nixos";
             entry.label(),
             Label {
                 name: "NixOS",
+                kernel: None,
                 detail: Some("Generation 142 26.05.20261224.a1b2c3d (Yarara), built on 2026-12-24")
             }
         );
@@ -313,9 +334,30 @@ sort-key nixos";
             let mut entry = Entry::new("id.conf", Kind::Linux, "");
             entry.title = Some(title.into());
             entry.version = version.map(Into::into);
-            assert_eq!(entry.label(), Label { name, detail }, "{title}");
+            assert_eq!(entry.label(), Label { name, kernel: None, detail }, "{title}");
         }
         let nameless = Entry::new("id.conf", Kind::Linux, "");
-        assert_eq!(nameless.label(), Label { name: "id.conf", detail: None });
+        assert_eq!(nameless.label(), Label { name: "id.conf", kernel: None, detail: None });
+    }
+
+    #[test]
+    fn tells_epitaph_from_the_system_that_runs_on_it() {
+        for (title, name, kernel, detail) in [
+            (
+                "Epitaph 0.277.1 (NixOS (Generation 42 (Yarara), built on 2026-12-24))",
+                "NixOS",
+                Some("Epitaph 0.277.1"),
+                Some("Generation 42 (Yarara), built on 2026-12-24"),
+            ),
+            ("Epitaph (Arch Linux)", "Arch Linux", Some("Epitaph"), Some("42")),
+            ("Epitaph loader", "Epitaph loader", None, Some("42")),
+        ] {
+            let mut entry = Entry::new("id.conf", Kind::Linux, "");
+            entry.title = Some(title.into());
+            entry.version = Some("42".into());
+            assert_eq!(entry.label(), Label { name, kernel, detail }, "{title}");
+            let kernel = kernel.map(|_| "epitaph");
+            assert_eq!(entry.label().kernel_name().as_deref(), kernel, "{title}");
+        }
     }
 }

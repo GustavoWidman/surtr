@@ -41,6 +41,7 @@ const INKS: [(Color, bool); 15] = [
     (Color(0xffa350), true),
     (Color(0xffe0ad), true),
 ];
+
 const GLOWING: u8 = 8;
 const FIRE: u8 = 10;
 

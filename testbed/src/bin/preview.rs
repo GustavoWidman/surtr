@@ -6,7 +6,7 @@ use std::{fs::File, io::BufWriter, path::Path, time::Instant};
 
 use surtr::{
     Timeout,
-    draw::{Canvas, Scene},
+    draw::{Canvas, Look, Scene},
     menu::{Key, Menu, Settings},
 };
 use testbed::{entries, rgb};
@@ -18,18 +18,25 @@ fn main() {
     let (width, height) = (number(1920), number(1080));
 
     let entries = entries();
-    let settings = Settings { timeout: Timeout::Seconds(5), editor: true, firmware: true };
-    let pictures: [(&str, u32, &[Key]); 8] = [
-        ("start", 0, &[]),
-        ("wait", 3000, &[]),
-        ("last", 4999, &[]),
-        ("moved", 0, &[Key::Down]),
-        ("versions", 0, &[Key::Right, Key::Down, Key::Down]),
-        ("editor", 0, &[Key::Char('e'), Key::Left, Key::Left]),
-        ("info", 0, &[Key::Char('i')]),
-        ("help", 0, &[Key::Char('?')]),
+    let settings =
+        Settings { timeout: Timeout::Seconds(5), editor: true, firmware: true, preferred: None };
+    let pictures: [(&str, u32, &[Key], &str); 14] = [
+        ("start", 0, &[], ""),
+        ("wait", 3000, &[], ""),
+        ("last", 4999, &[], ""),
+        ("moved", 0, &[Key::Down], ""),
+        ("versions", 0, &[Key::Right, Key::Down, Key::Down], ""),
+        ("editor", 0, &[Key::Char('e'), Key::Left, Key::Left], ""),
+        ("info", 0, &[Key::Char('i')], ""),
+        ("help", 0, &[Key::Char('?')], ""),
+        ("plain", 1000, &[], "sword no"),
+        ("plain-epitaph", 0, &[Key::Down], "sword no"),
+        ("plain-versions", 0, &[Key::Right, Key::Down, Key::Down], "sword no"),
+        ("plain-editor", 0, &[Key::Char('e'), Key::Left, Key::Left], "sword no"),
+        ("epitaph", 0, &[Key::Down], ""),
+        ("light", 1000, &[], "background #ffffff"),
     ];
-    for (name, wait, keys) in pictures {
+    for (name, wait, keys, look) in pictures {
         let mut menu = Menu::new(&entries, 0, settings);
         menu.pass(wait);
         for &key in keys {
@@ -37,7 +44,7 @@ fn main() {
         }
         let heat = menu.progress().map_or(0, |part| part as i32);
         let before = Instant::now();
-        let mut scene = Scene::new(width, height);
+        let mut scene = Scene::new(width, height, &Look::parse(look));
         let made = before.elapsed();
         scene.burn(wait + 700, heat);
         let burnt = before.elapsed();

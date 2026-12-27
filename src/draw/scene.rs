@@ -3,14 +3,39 @@
 use alloc::{borrow::Cow, format, string::ToString, vec::Vec};
 use core::ops::Range;
 
-use super::{Blaze, Canvas, Color, Font, MONO, NAMES};
-use crate::menu::{Panel, Row, View};
+use super::{Blaze, Canvas, Color, Font, Look, MONO, NAMES};
+use crate::{
+    Label,
+    menu::{Panel, Row, View},
+};
 
-const GROUND: Color = Color(0x100c0b);
-const BRIGHT: Color = Color(0xf7f1ec);
-const SOFT: Color = Color(0xb3a9a3);
-const DIM: Color = Color(0x7f746d);
-const EMBER: Color = Color(0xff9a4d);
+/// What things are drawn in.
+#[derive(Clone, Copy)]
+struct Colors {
+    ground: Color,
+    bright: Color,
+    soft: Color,
+    dim: Color,
+    ember: Color,
+}
+
+impl Colors {
+    fn new(look: &Look) -> Colors {
+        let ground = look.background;
+        let (bright, ember) = if look.is_light() {
+            (Color(0x1b1512), Color(0xbc4a10))
+        } else {
+            (Color(0xf7f1ec), Color(0xff9a4d))
+        };
+        Colors {
+            ground,
+            bright,
+            soft: bright.over(ground, 181),
+            dim: bright.over(ground, 124),
+            ember,
+        }
+    }
+}
 
 /// A part of the screen, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +53,10 @@ pub struct Area {
 /// The menu on a screen of one size.
 pub struct Scene {
     canvas: Canvas,
-    blaze: Blaze,
+    colors: Colors,
+    /// The picture, unless it's turned off.
+    blaze: Option<Blaze>,
+    moves: bool,
     size: Sizes,
 }
 
@@ -39,8 +67,11 @@ struct Sizes {
     /// The font of everything else, and how wide its characters are.
     text: i32,
     cell: i32,
-    /// The columns that text may take.
+    /// The columns that text may take, and whether it's in the middle of them.
     text_columns: Range<i32>,
+    centered: bool,
+    /// The columns that belong to the menu, with what's empty around the text.
+    own_columns: Range<i32>,
     /// The rows that the list may take.
     list: Range<i32>,
     /// The baseline of the line at the bottom.
@@ -49,25 +80,44 @@ struct Sizes {
 
 impl Scene {
     /// A scene for a screen of `width` and `height` pixels.
-    pub fn new(width: i32, height: i32) -> Scene {
+    pub fn new(width: i32, height: i32, look: &Look) -> Scene {
         // Screens that stand on their short side have no use for text that fits their height.
         let unit = height.min(width * 3 / 4).max(480);
         let pixels = |length: i32| length * unit / 1080;
-        let blaze = Blaze::new(width, height, GROUND);
+        let colors = Colors::new(look);
+        // The picture is light on dark. The other way round it looks like a negative.
+        let has_picture = look.sword && !look.is_light();
+        let blaze = has_picture.then(|| Blaze::new(width, height, look.background));
         let text = pixels(20).max(12);
+        let cell = MONO.width("0", text).max(1);
         let left = (width / 15).max(text * 2);
+        let text_columns = match &blaze {
+            Some(blaze) => left..blaze.left(),
+            None => {
+                // Lines that go on and on are hard to read.
+                let half = (width / 2 - left).min(cell * 48);
+                width / 2 - half..width / 2 + half
+            }
+        };
         let foot = height - pixels(88).max(text * 2);
         let size = Sizes {
             name: pixels(44).max(text * 3 / 2),
             text,
-            cell: MONO.width("0", text).max(1),
-            text_columns: left..blaze.left(),
+            cell,
+            text_columns,
+            centered: blaze.is_none(),
+            own_columns: 0..blaze.as_ref().map_or(width, Blaze::left),
             list: height / 12..foot - text * 3,
             foot,
         };
         let mut canvas = Canvas::new(width, height);
-        canvas.fill(0..width, 0..height, GROUND);
-        Scene { canvas, blaze, size }
+        canvas.fill(0..width, 0..height, colors.ground);
+        let mut scene = Scene { canvas, colors, blaze, moves: true, size };
+        if !look.animation {
+            scene.burn(0, 0);
+            scene.moves = false;
+        }
+        scene
     }
 
     /// The picture.
@@ -76,18 +126,20 @@ impl Scene {
     }
 
     /// Draws the fire as it is after `time` milliseconds, with `heat` of 1024 parts. Gives back
-    /// what changed.
+    /// what changed, which is nothing if there is no fire, or it doesn't move.
     pub fn burn(&mut self, time: u32, heat: i32) -> Area {
-        let rows = self.blaze.draw(&mut self.canvas, time, heat);
-        let x = self.blaze.left();
+        let Some(blaze) = self.blaze.as_mut().filter(|_| self.moves) else {
+            return Area { x: 0, y: 0, width: 0, height: 0 };
+        };
+        let rows = blaze.draw(&mut self.canvas, time, heat);
+        let x = blaze.left();
         Area { x, y: rows.start, width: self.canvas.width() - x, height: rows.len() as i32 }
     }
 
     /// Draws the menu, or nothing in its place. Gives back what may have changed.
     pub fn write(&mut self, view: Option<&View>) -> Area {
-        let columns = 0..self.size.text_columns.end;
-        let rows = self.size.list.start.min(0)..self.canvas.height();
-        self.canvas.fill(columns.clone(), rows.clone(), GROUND);
+        let columns = self.size.own_columns.clone();
+        self.canvas.fill(columns.clone(), 0..self.canvas.height(), self.colors.ground);
         if let Some(view) = view {
             match &view.panel {
                 Some(panel) => self.panel(panel),
@@ -95,7 +147,7 @@ impl Scene {
             }
             self.foot(view);
         }
-        Area { x: 0, y: rows.start, width: columns.end, height: rows.len() as i32 }
+        Area { x: 0, y: 0, width: columns.end, height: self.canvas.height() }
     }
 
     /// Draws `text` from the column `x` on, as far as there is room. Gives back where it ends.
@@ -104,15 +156,23 @@ impl Scene {
         font.draw(&mut self.canvas, &text, size, x, y, color)
     }
 
+    /// The column where something that is so wide starts.
+    fn place(&self, width: i32) -> i32 {
+        let Range { start, end } = self.size.text_columns;
+        if self.size.centered { start + ((end - start - width) / 2).max(0) } else { start }
+    }
+
     fn list(&mut self, view: &View) {
-        let Sizes { name, text, ref text_columns, ref list, .. } = self.size;
-        let (left, list) = (text_columns.start, list.clone());
+        let Sizes { name, text, ref list, .. } = self.size;
+        let list = list.clone();
         // The height of each row. The versions of one system only take a line.
         let versions = view.system.is_some();
         let height = |row: &Row| match row {
             _ if versions => text * 19 / 10,
             Row { tool: true, .. } => text * 5 / 2,
-            Row { detail: None, versions: 1, failed: false, .. } => name * 7 / 4,
+            Row { label: Label { detail: None, .. }, versions: 1, failed: false, .. } => {
+                name * 7 / 4
+            }
             _ => name * 7 / 4 + text * 7 / 5,
         };
         let gap = name * 2 / 3;
@@ -138,7 +198,7 @@ impl Scene {
         };
         if let Some(system) = view.system {
             let y = if end <= room { top - head } else { list.start };
-            self.line(&NAMES, system, name, left, y + name, BRIGHT);
+            self.name(&system, y + name, true);
         }
         for (index, (row, offset)) in view.rows.iter().zip(tops).enumerate() {
             let y = top + offset;
@@ -148,52 +208,86 @@ impl Scene {
         }
     }
 
+    /// Draws the name of a system, with the kernel that it runs on in parentheses. Gives back
+    /// where that starts.
+    fn name(&mut self, label: &Label, base: i32, selected: bool) -> i32 {
+        let size = self.size.name;
+        let Colors { bright, dim, ember, .. } = self.colors;
+        let (color, other) = if selected { (bright, ember) } else { (dim, dim) };
+        let kernel = label.kernel_name().map(|kernel| format!(" ({kernel})"));
+        let beside = kernel.as_ref().map_or(0, |kernel| NAMES.width(kernel, size));
+        let x = self.place(NAMES.width(label.name, size) + beside);
+        let end = self.line(&NAMES, label.name, size, x, base, color);
+        if let Some(kernel) = kernel {
+            self.line(&NAMES, &kernel, size, end, base, other);
+        }
+        x
+    }
+
+    /// Draws a line of text. Gives back where it starts.
+    fn small(&mut self, text: &str, base: i32, color: Color) -> i32 {
+        let x = self.place(MONO.width(text, self.size.text));
+        self.line(&MONO, text, self.size.text, x, base, color);
+        x
+    }
+
     fn row(&mut self, row: &Row, y: i32, selected: bool, version: bool) {
-        let Sizes { name, text, cell, ref text_columns, .. } = self.size;
-        let left = text_columns.start;
-        let (color, soft) = if selected { (BRIGHT, SOFT) } else { (DIM, DIM) };
+        let Sizes { name, text, cell, .. } = self.size;
+        let Colors { bright, soft, dim, ember, .. } = self.colors;
+        let (color, soft) = if selected { (bright, soft) } else { (dim, dim) };
         let small = version || row.tool;
         let base = y + if small { text * 5 / 4 } else { name };
+        let left = if small {
+            let Label { name, detail, .. } = row.label;
+            let what = if version { detail.unwrap_or(name) } else { name };
+            let x = self.small(what, base, color);
+            if row.failed {
+                let end = x + MONO.width(what, text) + cell * 2;
+                self.line(&MONO, "failed", text, end, base, ember);
+            }
+            x
+        } else {
+            let below = base + text * 9 / 5;
+            match (row.failed, row.label.detail) {
+                (true, _) => self.small("failed to start", below, ember),
+                (_, Some(detail)) => self.small(detail, below, soft),
+                _ => 0,
+            };
+            self.name(&row.label, base, selected)
+        };
         if selected {
             let size = if small { text } else { name * 3 / 5 };
             let base = base - if small { 0 } else { name / 20 };
-            MONO.draw(&mut self.canvas, ">", size, left - cell * 2 - size / 4, base, EMBER);
+            MONO.draw(&mut self.canvas, ">", size, left - cell * 2 - size / 4, base, ember);
         }
-        if small {
-            let what = if version { row.detail.unwrap_or(row.name) } else { row.name };
-            let end = self.line(&MONO, what, text, left, base, color);
-            if row.failed {
-                self.line(&MONO, "failed", text, end + cell * 2, base, EMBER);
-            }
-            return;
-        }
-        self.line(&NAMES, row.name, name, left, base, color);
-        let below = base + text * 9 / 5;
-        match (row.failed, row.detail) {
-            (true, _) => self.line(&MONO, "failed to start", text, left, below, EMBER),
-            (_, Some(detail)) => self.line(&MONO, detail, text, left, below, soft),
-            _ => 0,
-        };
     }
 
     fn foot(&mut self, view: &View) {
-        let Sizes { text, cell, ref text_columns, foot, .. } = self.size;
-        let mut x = text_columns.start;
+        let Sizes { text, cell, foot, .. } = self.size;
+        let Colors { soft, dim, ember, .. } = self.colors;
+        let seconds = view.starts_in.map(|seconds| seconds.to_string());
+        // Pieces of text, how far each is from the one before, and their colors.
+        let mut pieces: Vec<(&str, i32, Color)> = Vec::new();
         if let Some(notice) = view.notice {
-            self.line(&MONO, notice, text, x, foot, SOFT);
-        } else if let Some(seconds) = view.starts_in {
-            x = self.line(&MONO, "starts in ", text, x, foot, DIM);
-            self.line(&MONO, &seconds.to_string(), text, x, foot, EMBER);
+            pieces.push((notice, 0, soft));
+        } else if let Some(seconds) = &seconds {
+            pieces.extend([("starts in", 0, dim), (seconds, cell, ember)]);
         } else {
             for (key, what) in &view.hints {
-                x = self.line(&MONO, key, text, x, foot, EMBER) + cell;
-                x = self.line(&MONO, what, text, x, foot, DIM) + cell * 3;
+                let gap = if pieces.is_empty() { 0 } else { cell * 3 };
+                pieces.extend([(*key, gap, ember), (*what, cell, dim)]);
             }
+        }
+        let width = pieces.iter().map(|(piece, gap, _)| gap + MONO.width(piece, text)).sum();
+        let mut x = self.place(width);
+        for (piece, gap, color) in pieces {
+            x = self.line(&MONO, piece, text, x + gap, foot, color);
         }
     }
 
     fn panel(&mut self, panel: &Panel) {
         let Sizes { name, text, cell, ref text_columns, ref list, .. } = self.size;
+        let Colors { ground, bright, soft, dim, ember } = self.colors;
         let (left, width) = (text_columns.start, text_columns.end - text_columns.start);
         let (top, room) = (list.start, list.end - list.start);
         let head = name * 9 / 4;
@@ -212,17 +306,17 @@ impl Scene {
                 let first = (at + 1).saturating_sub(most);
                 let rows = first..starts.len().min(first + most);
                 let y = place(rows.len());
-                self.line(&NAMES, system, name, left, y + name, BRIGHT);
+                self.line(&NAMES, system, name, left, y + name, bright);
                 for (y, row) in (0..).map(|index| y + head + text + index * step).zip(rows) {
                     let end = starts.get(row + 1).copied().unwrap_or(characters.len());
                     let place = |column: usize| left + column as i32 * cell;
                     if row == at {
                         let x = place(cursor - starts[row]);
-                        self.canvas.fill(x..x + cell, y - text * 9 / 10..y + text * 2 / 5, EMBER);
+                        self.canvas.fill(x..x + cell, y - text * 9 / 10..y + text * 2 / 5, ember);
                     }
                     for (column, character) in characters[starts[row]..end].iter().enumerate() {
                         let under_cursor = starts[row] + column == cursor;
-                        let color = if under_cursor { GROUND } else { BRIGHT };
+                        let color = if under_cursor { ground } else { bright };
                         let character = character.to_string();
                         MONO.draw(&mut self.canvas, &character, text, place(column), y, color);
                     }
@@ -230,12 +324,12 @@ impl Scene {
             }
             Panel::Confirm { question, typed } => {
                 let y = place(4);
-                self.line(&NAMES, question, name, left, y + name, BRIGHT);
+                self.line(&NAMES, question, name, left, y + name, bright);
                 let y = y + head + text;
                 let ask = "type YES and press enter to go on";
-                self.line(&MONO, ask, text, left, y, SOFT);
-                MONO.draw(&mut self.canvas, ">", text, left, y + step * 2, EMBER);
-                self.line(&MONO, typed, text, left + cell * 2, y + step * 2, BRIGHT);
+                self.line(&MONO, ask, text, left, y, soft);
+                MONO.draw(&mut self.canvas, ">", text, left, y + step * 2, ember);
+                self.line(&MONO, typed, text, left + cell * 2, y + step * 2, bright);
             }
             Panel::Facts { name: heading, facts } => {
                 let names = facts.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0);
@@ -250,11 +344,11 @@ impl Scene {
                 }
                 lines.truncate(most);
                 let y = place(lines.len());
-                self.line(&NAMES, heading, name, left, y + name, BRIGHT);
+                self.line(&NAMES, heading, name, left, y + name, bright);
                 for (index, (of, value)) in (0..).zip(&lines) {
                     let y = y + head + text + index * step;
-                    self.line(&MONO, of, text, left, y, DIM);
-                    self.line(&MONO, value, text, left + indent as i32 * cell, y, BRIGHT);
+                    self.line(&MONO, of, text, left, y, dim);
+                    self.line(&MONO, value, text, left + indent as i32 * cell, y, bright);
                 }
             }
         }
@@ -292,11 +386,20 @@ fn wrapped(text: &str, columns: usize) -> Vec<Cow<'_, str>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::FULL, *};
     use crate::{
         Entry, Kind, Timeout,
         menu::{Key, Menu, Settings},
     };
+
+    #[test]
+    fn stands_still_without_an_animation() {
+        let mut scene = Scene::new(640, 480, &Look { animation: false, ..Look::default() });
+        let before = scene.canvas().pixels().to_vec();
+        assert!(before.iter().any(|&pixel| pixel != before[0]), "there is a picture");
+        assert_eq!(scene.burn(5000, FULL).height, 0);
+        assert_eq!(scene.canvas().pixels(), before);
+    }
 
     #[test]
     fn breaks_lines_behind_spaces() {
@@ -319,9 +422,18 @@ mod tests {
                 ..Entry::new(format!("{version}.conf"), Kind::Linux, "\\linux")
             });
         }
-        let settings = Settings { timeout: Timeout::Seconds(3), editor: true, firmware: true };
-        for (width, height) in [(320, 200), (640, 480), (1200, 1920), (3840, 2160)] {
-            let mut scene = Scene::new(width, height);
+        let settings = Settings {
+            timeout: Timeout::Seconds(3),
+            editor: true,
+            firmware: true,
+            preferred: None,
+        };
+        let plain = Look { sword: false, ..Look::default() };
+        let sizes = [(320, 200), (640, 480), (1200, 1920), (3840, 2160)];
+        for ((width, height), look) in
+            sizes.into_iter().flat_map(|size| [(size, Look::default()), (size, plain)])
+        {
+            let mut scene = Scene::new(width, height, &look);
             let mut menu = Menu::new(&entries, 40, settings);
             let mut steps: Vec<Key> = alloc::vec![Key::Right, Key::Home, Key::Down, Key::End];
             steps.extend(['i', 'x', '?', 'x', 'e'].map(Key::Char));
@@ -334,11 +446,13 @@ mod tests {
                 menu.press(key);
             }
             scene.write(None);
-            let left = scene.size.text_columns.start;
-            let ground = |y| scene.canvas.pixels()[(y * width + left) as usize] == GROUND.0;
-            assert!((0..height * 3 / 4).all(ground), "nothing is left of the menu");
+            let columns = scene.size.own_columns.clone();
+            for line in scene.canvas.pixels().chunks(width as usize) {
+                let own = &line[columns.start as usize..columns.end as usize];
+                assert!(own.iter().all(|&pixel| pixel == look.background.0), "nothing is left");
+            }
         }
-        let mut scene = Scene::new(800, 600);
+        let mut scene = Scene::new(800, 600, &Look::default());
         scene.write(Some(&Menu::new(&[], 0, settings).view()));
     }
 }

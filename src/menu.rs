@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 
-use crate::{Entry, Kind, Timeout};
+use crate::{Entry, Kind, Label, Timeout};
 
 /// A key, as far as the menu cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,13 +64,15 @@ pub struct Settings {
     pub editor: bool,
     /// Whether the firmware can be told to show its setup.
     pub firmware: bool,
+    /// The entry that a variable makes the one to start by itself.
+    pub preferred: Option<usize>,
 }
 
 /// What a menu shows at one moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View<'a> {
     /// The system whose versions are the rows, or none if the rows are systems.
-    pub system: Option<&'a str>,
+    pub system: Option<Label<'a>>,
     /// The rows, from the top.
     pub rows: Vec<Row<'a>>,
     /// The row that Enter starts.
@@ -88,16 +90,41 @@ pub struct View<'a> {
 /// A row of the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row<'a> {
-    /// The name.
-    pub name: &'a str,
-    /// What tells it from others of the name.
-    pub detail: Option<&'a str>,
+    /// The name, and what tells it from others of the name.
+    pub label: Label<'a>,
     /// How many versions the system has.
     pub versions: usize,
     /// Whether it used up its tries without a boot that worked.
     pub failed: bool,
     /// Whether it's a tool and not a system.
     pub tool: bool,
+}
+
+impl<'a> Row<'a> {
+    fn new(entry: &'a Entry, versions: usize) -> Row<'a> {
+        Row {
+            label: entry.label(),
+            versions,
+            failed: entry.tries.is_some_and(|tries| tries.left == 0),
+            tool: !entry.kind.is_system(),
+        }
+    }
+}
+
+impl<'a> View<'a> {
+    /// What stays while `entry` starts.
+    pub fn starting(entry: &'a Entry) -> View<'a> {
+        View {
+            system: None,
+            // Whether it failed before doesn't matter to whoever starts it.
+            rows: alloc::vec![Row { failed: false, ..Row::new(entry, 1) }],
+            selected: 0,
+            starts_in: None,
+            notice: None,
+            hints: Vec::new(),
+            panel: None,
+        }
+    }
 }
 
 /// What covers the rows of the menu.
@@ -154,7 +181,6 @@ pub struct Menu<'a> {
     left: Option<u32>,
     notice: Option<String>,
     open: Option<Open>,
-    preferred: Option<usize>,
 }
 
 const CONFIRMATION: &str = "YES";
@@ -199,7 +225,6 @@ impl<'a> Menu<'a> {
             left,
             notice: None,
             open: None,
-            preferred: None,
         }
     }
 
@@ -397,13 +422,14 @@ impl<'a> Menu<'a> {
             self.say("Only a system can start by itself.");
             return None;
         }
-        self.preferred = if self.preferred == Some(selected) { None } else { Some(selected) };
+        self.settings.preferred =
+            if self.settings.preferred == Some(selected) { None } else { Some(selected) };
         let name = entry.label().name;
-        self.notice = Some(match self.preferred {
+        self.notice = Some(match self.settings.preferred {
             Some(_) => format!("{name} starts by itself from now on."),
             None => "loader.conf says what starts by itself again.".to_string(),
         });
-        Some(Request::SetPreferred(self.preferred))
+        Some(Request::SetPreferred(self.settings.preferred))
     }
 
     fn wait_longer(&mut self, change: i32) -> Option<Request> {
@@ -432,15 +458,7 @@ impl<'a> Menu<'a> {
     /// What to show.
     pub fn view(&self) -> View<'_> {
         let row = |system: &System, version: usize| {
-            let entry = self.entries[system.versions[version]];
-            let label = entry.label();
-            Row {
-                name: label.name,
-                detail: label.detail,
-                versions: system.versions.len(),
-                failed: entry.tries.is_some_and(|tries| tries.left == 0),
-                tool: !entry.kind.is_system(),
-            }
+            Row::new(self.entries[system.versions[version]], system.versions.len())
         };
         let open = self.systems.get(self.system).filter(|_| self.version.is_some());
         let rows = match open {
@@ -450,7 +468,7 @@ impl<'a> Menu<'a> {
             None => self.systems.iter().map(|system| row(system, system.shown)).collect(),
         };
         View {
-            system: open.map(|system| self.entries[system.versions[0]].label().name),
+            system: open.map(|system| self.entries[system.versions[0]].label()),
             rows,
             selected: self.version.unwrap_or(self.system),
             starts_in: self.left.map(|left| left.div_ceil(1000)),
@@ -550,6 +568,7 @@ fn is_same_system(a: &Entry, b: &Entry) -> bool {
         && a.sort_key == b.sort_key
         && a.machine_id == b.machine_id
         && a.label().name == b.label().name
+        && a.label().kernel.is_some() == b.label().kernel.is_some()
 }
 
 #[cfg(test)]
@@ -560,7 +579,7 @@ mod tests {
     use crate::order;
 
     const SETTINGS: Settings =
-        Settings { timeout: Timeout::Seconds(5), editor: true, firmware: true };
+        Settings { timeout: Timeout::Seconds(5), editor: true, firmware: true, preferred: None };
 
     fn entries() -> Vec<Entry> {
         let nixos = |version: u32, tries: &str| {
@@ -573,7 +592,7 @@ mod tests {
         let mut entries = vec![nixos(1, ""), nixos(3, "+0-3"), nixos(2, "")];
         entries.sort_by(order);
         entries.push(Entry {
-            title: Some("Firmware setup".into()),
+            title: Some("firmware setup".into()),
             ..Entry::new("auto-reboot-to-firmware-setup", Kind::Firmware, "")
         });
         entries.push(Entry {
@@ -584,7 +603,7 @@ mod tests {
     }
 
     fn names<'a>(view: &View<'a>) -> Vec<&'a str> {
-        view.rows.iter().map(|row| row.name).collect()
+        view.rows.iter().map(|row| row.label.name).collect()
     }
 
     fn start(entry: usize) -> Option<Request> {
@@ -596,14 +615,14 @@ mod tests {
         let entries = entries();
         let mut menu = Menu::new(&entries, 1, SETTINGS);
         let view = menu.view();
-        assert_eq!(names(&view), ["NixOS", "Windows 11", "Firmware setup"]);
+        assert_eq!(names(&view), ["NixOS", "Windows 11", "firmware setup"]);
         assert_eq!(view.rows[0].versions, 3);
-        assert_eq!(view.rows[0].detail, Some("Generation 1 26.05, built on 2026-12-24"));
+        assert_eq!(view.rows[0].label.detail, Some("Generation 1 26.05, built on 2026-12-24"));
         assert_eq!(view.system, None);
 
         assert_eq!(menu.press(Key::Right), None);
         let view = menu.view();
-        assert_eq!((view.system, view.selected), (Some("NixOS"), 1));
+        assert_eq!((view.system.unwrap().name, view.selected), ("NixOS", 1));
         assert_eq!(
             view.rows.iter().map(|row| row.failed).collect::<Vec<_>>(),
             [false, false, true]

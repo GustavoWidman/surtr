@@ -7,7 +7,7 @@ use std::io::{Write, stdout};
 
 use surtr::{
     Timeout,
-    draw::Scene,
+    draw::{Look, Scene},
     menu::{Menu, Settings},
 };
 use testbed::{entries, rgb};
@@ -18,10 +18,14 @@ fn main() {
     let (width, height, seconds, rate) = (number(1920), number(1080), number(5), number(30));
 
     let entries = entries();
-    let settings =
-        Settings { timeout: Timeout::Seconds(seconds as u32), editor: true, firmware: true };
+    let settings = Settings {
+        timeout: Timeout::Seconds(seconds as u32),
+        editor: true,
+        firmware: true,
+        preferred: None,
+    };
     let mut menu = Menu::new(&entries, 0, settings);
-    let mut scene = Scene::new(width, height);
+    let mut scene = Scene::new(width, height, &Look::default());
     for frame in 0..seconds * rate {
         let heat = menu.progress().unwrap_or(0) as i32;
         scene.burn((frame * 1000 / rate) as u32, heat);
