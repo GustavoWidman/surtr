@@ -1,0 +1,187 @@
+//! Finds everything that can be started.
+
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+
+use surtr::{Config, Entry, FileName, Kind, order, uki};
+use uefi::{boot, proto::media::fs::SimpleFileSystem, system};
+
+use super::{
+    ARCHITECTURE,
+    disk::{Volume, protocol},
+    platform,
+};
+
+/// An entry and where it is.
+pub struct Found {
+    pub entry: Entry,
+    /// The place of its partition among the volumes.
+    pub volume: usize,
+    /// Its own file, if it has one: the directory, and the name as it is there.
+    pub file: Option<(&'static str, FileName)>,
+}
+
+impl AsRef<Entry> for Found {
+    fn as_ref(&self) -> &Entry {
+        &self.entry
+    }
+}
+
+const IMAGES: &str = "\\EFI\\Linux";
+const ENTRIES: &str = "\\loader\\entries";
+const WINDOWS: &str = "\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+const MAC_OS: &str = "\\System\\Library\\CoreServices\\boot.efi";
+
+/// The entries on the first volume, which surtr was started from, and on the second, which
+/// extends it. In the order of the menu.
+pub fn entries(volumes: &mut [Volume], config: &Config, own: &str) -> Vec<Found> {
+    let mut found = Vec::new();
+    for (index, volume) in volumes.iter_mut().enumerate() {
+        images(volume, index, &mut found);
+        files(volume, index, &mut found);
+    }
+    for text in platform::from_host("io.systemd.boot.entries-extra:") {
+        if let Some((name, content)) = text.split_once('=')
+            && let Ok(entry) = Entry::parse(&format!("{name}.conf"), content, ARCHITECTURE)
+        {
+            found.push(Found { entry, volume: 0, file: None });
+        }
+    }
+    found.sort_by(|a, b| order(&a.entry, &b.entry));
+
+    if config.auto_entries {
+        automatic(&mut volumes[0], own, &mut found);
+    }
+    let mut add = |wanted, id: &str, kind, title: &str| {
+        if wanted {
+            found.push(titled(id, kind, title, "", 0));
+        }
+    };
+    let setup = config.auto_firmware && platform::has_setup();
+    add(setup, "auto-reboot-to-firmware-setup", Kind::Firmware, "firmware setup");
+    add(config.auto_reboot, "auto-reboot", Kind::Reboot, "restart");
+    add(config.auto_poweroff, "auto-poweroff", Kind::PowerOff, "turn off");
+    found
+}
+
+fn titled(id: &str, kind: Kind, title: &str, program: &str, volume: usize) -> Found {
+    let entry = Entry { title: Some(title.to_string()), ..Entry::new(id, kind, program) };
+    Found { entry, volume, file: None }
+}
+
+/// Unified kernel images, which need no file beside them.
+fn images(volume: &mut Volume, index: usize, found: &mut Vec<Found>) {
+    for file in volume.list(IMAGES, ".efi") {
+        let path = format!("{IMAGES}\\{}", file.name);
+        let Ok(headers) = volume.read_part(&path, 0, uki::HEADERS) else { continue };
+        let Some(sections) = uki::sections(&headers) else { continue };
+        let entries = uki::entries(&file.name, IMAGES, &sections, |section| {
+            // These are a few lines of text. Anything longer is damaged.
+            let size = section.size as usize;
+            let bytes = volume.read_part(&path, section.offset.into(), size.min(64 << 10)).ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        });
+        let name = FileName::parse(&file.name, ".efi").filter(|_| can_be_renamed(&file));
+        found.extend(entries.into_iter().map(|entry| Found {
+            entry,
+            volume: index,
+            file: name.clone().map(|name| (IMAGES, name)),
+        }));
+    }
+}
+
+fn files(volume: &mut Volume, index: usize, found: &mut Vec<Found>) {
+    for file in volume.list(ENTRIES, ".conf") {
+        let Ok(text) = volume.read_text(&format!("{ENTRIES}\\{}", file.name)) else { continue };
+        let Ok(entry) = Entry::parse(&file.name, &text, ARCHITECTURE) else { continue };
+        // One whose program is gone can't be started, and would only stop the boot.
+        if !volume.has(&entry.program) {
+            continue;
+        }
+        let name = FileName::parse(&file.name, ".conf").filter(|_| can_be_renamed(&file));
+        found.push(Found { entry, volume: index, file: name.map(|name| (ENTRIES, name)) });
+    }
+}
+
+/// A file that is marked as read-only is one that nobody wants to be counted.
+fn can_be_renamed(file: &super::disk::Listed) -> bool {
+    !file.attributes.contains(uefi::proto::media::file::FileAttribute::READ_ONLY)
+}
+
+/// What other systems and the firmware put at places that are known.
+fn automatic(volume: &mut Volume, own: &str, found: &mut Vec<Found>) {
+    if volume.has(WINDOWS) {
+        found.push(titled("auto-windows", Kind::Windows, "Windows", WINDOWS, 0));
+    }
+    let shell = format!("\\shell{ARCHITECTURE}.efi");
+    if volume.has(&shell) {
+        found.push(titled("auto-efi-shell", Kind::Shell, "efi shell", &shell, 0));
+    }
+    let fallback = format!("\\EFI\\BOOT\\BOOT{}.EFI", ARCHITECTURE.to_uppercase());
+    if !own.eq_ignore_ascii_case(&fallback)
+        && volume.has(&fallback)
+        && !is_loader_of_same_entries(volume, &fallback)
+    {
+        let title = "Fallback loader";
+        found.push(titled("auto-efi-default", Kind::Fallback, title, &fallback, 0));
+    }
+}
+
+/// Whether a program is surtr or systemd-boot, which would show the same menu once more.
+fn is_loader_of_same_entries(volume: &mut Volume, path: &str) -> bool {
+    let Ok(headers) = volume.read_part(path, 0, uki::HEADERS) else { return false };
+    let sections = uki::sections(&headers).unwrap_or_default();
+    let Some(section) = sections.iter().find(|section| section.is(".sdmagic")) else {
+        return false;
+    };
+    volume.read_part(path, section.offset.into(), section.size.min(256) as usize).is_ok_and(
+        |text| {
+            let text = String::from_utf8_lossy(&text);
+            ["LoaderInfo: surtr", "LoaderInfo: systemd-boot"].iter().any(|name| text.contains(name))
+        },
+    )
+}
+
+/// Looks for Windows and macOS on all other partitions, and adds what it finds in front of the
+/// tools. This takes longer, so it's for when someone looks at the menu or asks for one of them.
+pub fn elsewhere(volumes: &mut Vec<Volume>, found: &mut Vec<Found>) {
+    let apple = system::firmware_vendor().to_string().starts_with("Apple");
+    let systems = [
+        (true, "auto-windows", Kind::Windows, "Windows", WINDOWS),
+        (apple, "auto-osx", Kind::MacOs, "macOS", MAC_OS),
+    ];
+    for handle in boot::find_handles::<SimpleFileSystem>().unwrap_or_default() {
+        let missing = |id: &str| !found.iter().any(|found| found.entry.id == id);
+        let mut wanted: Vec<_> =
+            systems.iter().filter(|system| system.0 && missing(system.1)).collect();
+        if wanted.is_empty() {
+            return;
+        }
+        if volumes.iter().any(|volume| volume.handle == handle) || !is_partition(handle) {
+            continue;
+        }
+        let Ok(mut volume) = Volume::open(handle) else { continue };
+        wanted.retain(|system| volume.has(system.4));
+        if wanted.is_empty() {
+            continue;
+        }
+        let tools = found.iter().position(|found| !found.entry.kind.is_system());
+        let at = tools.unwrap_or(found.len());
+        let new = wanted
+            .iter()
+            .map(|&&(_, id, kind, title, path)| titled(id, kind, title, path, volumes.len()));
+        let new: Vec<_> = new.collect();
+        found.splice(at..at, new);
+        volumes.push(volume);
+    }
+}
+
+/// Whether a file system is on a partition of a disk that stays in the machine.
+fn is_partition(handle: uefi::Handle) -> bool {
+    use uefi::proto::media::block::BlockIO;
+    protocol::<BlockIO>(handle)
+        .is_ok_and(|disk| disk.media().is_logical_partition() && !disk.media().is_removable_media())
+}

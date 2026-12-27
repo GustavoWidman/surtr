@@ -1,5 +1,5 @@
 [workspace]
-members = ["testbed"]
+members = ["testbed", "testbed/probe"]
 
 [package]
 name = "surtr"
@@ -12,7 +12,10 @@ repository = "https://github.com/GustavoWidman/surtr"
 readme = "readme.md"
 keywords = ["bootloader", "uefi", "boot", "nixos", "no-std"]
 categories = ["embedded", "no-std", "os"]
-include = ["/src", "/fonts", "/LICENSE", "/readme.md"]
+include = ["/src", "/art", "/fonts", "/LICENSE", "/readme.md"]
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = { version = "0.42", default-features = false, features = ["alloc", "global_allocator"] }
 
 # The tests draw whole screens.
 [profile.dev]
