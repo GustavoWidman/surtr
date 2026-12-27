@@ -35,9 +35,21 @@ pub enum Why {
     Default,
     /// Nothing names an entry that is there, and this one is the first.
     First,
+    /// Someone picked it in the menu. [`choose`] never says this.
+    Picked,
 }
 
 impl Why {
+    pub(crate) const ALL: [Why; 7] = [
+        Why::OneShot,
+        Why::PreferredVariable,
+        Why::Preferred,
+        Why::DefaultVariable,
+        Why::Default,
+        Why::First,
+        Why::Picked,
+    ];
+
     /// One word for it.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -47,6 +59,7 @@ impl Why {
             Why::DefaultVariable => "default-variable",
             Why::Default => "default",
             Why::First => "first",
+            Why::Picked => "picked",
         }
     }
 }
