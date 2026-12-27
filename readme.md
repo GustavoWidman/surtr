@@ -46,6 +46,8 @@ these entries start right away (`timeout menu-disabled`). with `timeout 0`, both
 
 ## the menu
 
+the menu is on every screen that's connected, on each in its own size. once something starts, they all go black until the system draws on them.
+
 versions of the same system share a row, so forty generations of nixos don't push windows off the screen. `→` opens them. one that never managed to boot says so.
 
 <div align="center"><img src="docs/img/versions.webp" width="720" alt="the generations of nixos in a list, newest first. the last one, generation 141, is marked as failed"></div>
@@ -73,9 +75,11 @@ everything that systemd-boot does, from the efi system partition and from an ext
 
 - the entry files in `loader/entries/`, with `linux`, `uki` or `efi`. any efi program works, so this is also how you'd start another bootloader.
 - unified kernel images in `EFI/Linux/`, with their profiles.
-- windows, macos and an efi shell, which it finds by itself. windows may be on another disk, and there may be several. each has the name it gives itself, like windows 11, and the size of its disk if two have the same name.
+- windows, macos and an efi shell, which it finds by itself. windows may be on another disk, and there may be several. each has the name it gives itself, like windows 11, and the size of its disk if two have the same name. they're in the order of the firmware's own boot list.
 
-the order is the one of the [boot loader specification](https://uapi-group.org/specifications/specs/boot_loader_specification/), and `default` and `preferred` in `loader.conf` change what starts by itself.
+the order is the one of the [boot loader specification](https://uapi-group.org/specifications/specs/boot_loader_specification/), and `default` and `preferred` in `loader.conf` change what starts by itself. tools go below the systems in small letters: memtest86, the efi shell and netboot.xyz. they only start by themselves if you name them there.
+
+many firmwares save time by looking for no disk but the one they start from. surtr has them look for the rest before it shows the menu, so windows doesn't come and go between restarts.
 
 an entry whose name ends in `+3` has three tries. surtr takes one off each time it starts the entry, before the kernel runs, and the system removes the counter once it's up. at zero, the entry moves to the end of the list and the next one takes over. so a kernel that hangs costs you a few restarts and not a trip to the machine.
 
