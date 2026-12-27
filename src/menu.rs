@@ -181,7 +181,7 @@ impl<'a> Menu<'a> {
         for (index, entry) in entries.iter().enumerate() {
             let same = systems
                 .iter_mut()
-                .find(|system| is_same_system(entries[system.versions[0]], entry));
+                .find(|system| entries[system.versions[0]].system() == entry.system());
             match same {
                 Some(system) => system.versions.push(index),
                 None => systems.push(System { versions: alloc::vec![index], shown: 0 }),
@@ -543,16 +543,6 @@ fn facts(entry: &Entry) -> Vec<(&'static str, Cow<'_, str>)> {
 
 fn can_edit(entry: &Entry) -> bool {
     matches!(entry.kind, Kind::Linux | Kind::Uki | Kind::BundledUki | Kind::Efi | Kind::Shell)
-}
-
-/// Entries are versions of one system if the same installation wrote them under the same name.
-fn is_same_system(a: &Entry, b: &Entry) -> bool {
-    a.kind.is_linux()
-        && b.kind.is_linux()
-        && a.sort_key == b.sort_key
-        && a.machine_id == b.machine_id
-        && a.label().name == b.label().name
-        && a.label().kernel.is_some() == b.label().kernel.is_some()
 }
 
 #[cfg(test)]

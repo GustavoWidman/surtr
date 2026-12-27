@@ -143,6 +143,18 @@ pub struct Label<'a> {
     pub detail: Option<&'a str>,
 }
 
+/// What the versions of a system share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct System<'a> {
+    pub name: &'a str,
+    pub sort_key: Option<&'a str>,
+    pub machine_id: Option<&'a str>,
+    /// Whether it runs on a kernel that isn't its usual one.
+    pub has_kernel: bool,
+    /// The id of an entry that has no versions.
+    pub id: Option<&'a str>,
+}
+
 impl Entry {
     /// An entry that starts `program`, with nothing else known about it.
     pub fn new(id: impl Into<String>, kind: Kind, program: impl Into<String>) -> Entry {
@@ -221,6 +233,19 @@ impl Entry {
         match self.kind {
             Kind::Linux | Kind::Efi => TOOLS.iter().any(|tool| starts_with(file, tool)),
             kind => !kind.is_system(),
+        }
+    }
+
+    /// The system that this is a version of. Entries are versions of one system if the same
+    /// installation wrote them under the same name.
+    pub(crate) fn system(&self) -> System<'_> {
+        let Label { name, kernel, .. } = self.label();
+        System {
+            name,
+            sort_key: self.sort_key.as_deref(),
+            machine_id: self.machine_id.as_deref(),
+            has_kernel: kernel.is_some(),
+            id: (!self.kind.is_linux()).then_some(&self.id),
         }
     }
 
