@@ -371,6 +371,16 @@ impl Volume {
         Some(uefi::Guid::from_bytes(id).to_string().to_lowercase())
     }
 
+    /// The bytes that the whole disk holds.
+    pub fn disk_size(&self) -> Option<u64> {
+        let device = protocol::<DevicePath>(self.handle).ok()?;
+        let (before, _) = hard_drive(&device)?;
+        let mut path = device.as_bytes()[..before].to_vec();
+        path.extend(END);
+        let disk = protocol::<BlockIO>(locate::<BlockIO>(&path)?).ok()?;
+        Some((disk.media().last_block() + 1) * u64::from(disk.media().block_size()))
+    }
+
     /// The partition on the same disk that extends this one, if there is one.
     pub fn extension(&self) -> Option<Volume> {
         let device = protocol::<DevicePath>(self.handle).ok()?;

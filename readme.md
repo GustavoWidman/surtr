@@ -73,7 +73,7 @@ everything that systemd-boot does, from the efi system partition and from an ext
 
 - the entry files in `loader/entries/`, with `linux`, `uki` or `efi`. any efi program works, so this is also how you'd start another bootloader.
 - unified kernel images in `EFI/Linux/`, with their profiles.
-- windows, macos and an efi shell, which it finds by itself. windows may be on another disk.
+- windows, macos and an efi shell, which it finds by itself. windows may be on another disk, and if there are two, the menu shows how large the disk of each is.
 
 the order is the one of the [boot loader specification](https://uapi-group.org/specifications/specs/boot_loader_specification/), and `default` and `preferred` in `loader.conf` change what starts by itself.
 

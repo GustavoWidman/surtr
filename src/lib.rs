@@ -52,6 +52,6 @@ pub use config::{Config, ConsoleMode, Pick, RebootOnError, Timeout};
 pub use entry::{Entry, Invalid, Kind, Label};
 pub use pattern::matches;
 pub use report::{Counted, Report};
-pub use text::pairs;
+pub use text::{pairs, size};
 pub use tries::{FileName, Tries};
 pub use version::compare as compare_versions;

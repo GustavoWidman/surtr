@@ -345,6 +345,30 @@ fn finds_windows_on_another_disk() {
     assert_eq!(said.get(0, "seed"), None);
 }
 
+#[test]
+fn tells_two_windows_apart_by_their_disks() {
+    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha");
+    let mut machine = Machine::new(architecture(), &[esp]);
+    for size in [0, 100 << 20] {
+        let windows = Partition::new(ESP)
+            .file("EFI/Microsoft/Boot/bootmgfw.efi", architecture().program("probe"))
+            .file("size", vec![1; size]);
+        machine.add_disk(&[windows]);
+    }
+    let mut running = machine.start();
+    running.wait_for("> Alpha");
+    running.press("down");
+    running.wait_for("> Windows");
+    running.press("down");
+    running.wait_for("> Windows");
+    let output = running.output();
+    let disks = ["20 MB disk", "137 MB disk"];
+    assert!(disks.iter().all(|disk| output.contains(disk)), "{output}");
+    running.press("ret");
+    let said = running.finish();
+    assert_eq!(said.get(0, "LoaderEntrySelected"), Some("auto-windows-2"));
+}
+
 /// A machine with an entry, an efi shell that starts by itself, and Windows on another disk.
 fn machine_with_windows(settings: &str) -> Machine {
     let shell = format!("shell{}.efi", architecture().name());
