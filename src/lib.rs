@@ -34,6 +34,7 @@ extern crate alloc;
 mod choose;
 mod config;
 mod entry;
+pub mod gpt;
 mod pattern;
 mod text;
 mod tries;
