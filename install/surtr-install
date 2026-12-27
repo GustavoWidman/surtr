@@ -1,0 +1,126 @@
+#!/bin/sh
+# Puts surtr on the EFI system partition, and has the firmware start it first.
+#
+# Whatever started the machine before stays where it is, as the firmware's next choice.
+set -eu
+
+usage() {
+  cat <<'USAGE'
+usage: surtr-install [options]
+
+  --esp <path>        where the EFI system partition is mounted
+                      (/efi, /boot or /boot/efi, whichever it is, if left out)
+  --programs <path>   the directory with surtrx64.efi and surtraa64.efi
+                      (where this script is, if left out)
+  --config <file>     a file to put at loader/surtr.conf
+  --first             put surtr first again if it's in the firmware's list already
+  --removable         put surtr at the path that firmware starts by itself, and leave the
+                      firmware's list alone
+USAGE
+}
+
+fail() {
+  echo "surtr-install: $1" >&2
+  exit 1
+}
+
+esp=
+programs=$(dirname "$0")
+config=
+first=no
+removable=no
+while [ $# -gt 0 ]; do
+  case $1 in
+    --esp | --programs | --config)
+      [ $# -gt 1 ] || fail "$1 needs a path"
+      case $1 in
+        --esp) esp=$2 ;;
+        --programs) programs=$2 ;;
+        --config) config=$2 ;;
+      esac
+      shift
+      ;;
+    --first) first=yes ;;
+    --removable) removable=yes ;;
+    -h | --help)
+      usage
+      exit
+      ;;
+    *)
+      usage >&2
+      exit 64
+      ;;
+  esac
+  shift
+done
+
+case $(uname -m) in
+  x86_64) name=x64 ;;
+  aarch64) name=aa64 ;;
+  *) fail "there is no surtr for $(uname -m)" ;;
+esac
+program=$programs/surtr$name.efi
+[ -f "$program" ] || fail "$program is missing"
+
+if [ -z "$esp" ]; then
+  for path in /efi /boot /boot/efi; do
+    # looking inside mounts the ones that wait for that
+    if [ -d "$path/EFI" ] && findmnt --types vfat --mountpoint "$path" > /dev/null; then
+      esp=$path
+      break
+    fi
+  done
+  [ -n "$esp" ] || fail "no EFI system partition is mounted; name it with --esp"
+fi
+[ -d "$esp/." ] || fail "$esp is no directory"
+# an automount has two sources, and the last one is the partition
+partition=$(findmnt --noheadings --output SOURCE --types vfat --mountpoint "$esp" | tail -n 1)
+[ -n "$partition" ] || fail "$esp is not where a FAT partition is mounted"
+
+# Copies a file unless it's there already. The old one stays whole until the new one is.
+put() {
+  if cmp -s "$1" "$2"; then
+    return
+  fi
+  mkdir -p "$(dirname "$2")"
+  cp "$1" "$2.new"
+  sync "$2.new"
+  mv -f "$2.new" "$2"
+  sync "$(dirname "$2")"
+  echo "surtr-install: wrote $2"
+}
+
+if [ -n "$config" ]; then
+  put "$config" "$esp/loader/surtr.conf"
+fi
+
+if [ "$removable" = yes ]; then
+  put "$program" "$esp/EFI/BOOT/BOOT$(echo "$name" | tr '[:lower:]' '[:upper:]').EFI"
+  exit
+fi
+
+put "$program" "$esp/EFI/surtr/surtr$name.efi"
+if [ ! -d /sys/firmware/efi/efivars ] || ! listed=$(efibootmgr --verbose); then
+  fail "the firmware's list can't be changed from here; use --removable"
+fi
+
+# The entry that starts this file on this partition, whatever it's called.
+id=$(blkid --match-tag PARTUUID --output value "$partition" | tr '[:upper:]' '[:lower:]')
+entry=$(
+  echo "$listed" | tr '[:upper:]' '[:lower:]' \
+    | grep -F "\\efi\\surtr\\surtr$name.efi" | grep -F "$id" \
+    | sed -n 's/^boot\([0-9a-f]\{4\}\).*/\1/p' | head -n 1
+)
+if [ -z "$entry" ]; then
+  device=/sys/class/block/$(basename "$(readlink -f "$partition")")
+  number=$(cat "$device/partition") || fail "$partition is not a partition"
+  disk=/dev/$(basename "$(dirname "$(readlink -f "$device")")")
+  # a new entry goes to the front
+  efibootmgr --quiet --create --disk "$disk" --part "$number" --label surtr \
+    --loader "\\EFI\\surtr\\surtr$name.efi"
+  echo "surtr-install: the firmware starts surtr first"
+elif [ "$first" = yes ]; then
+  order=$(echo "$listed" | sed -n 's/^BootOrder: *//p' | tr '[:upper:]' '[:lower:]')
+  rest=$(echo "$order" | tr ',' '\n' | grep -vx "$entry" | paste -sd , -)
+  efibootmgr --quiet --bootorder "$entry${rest:+,$rest}"
+fi
