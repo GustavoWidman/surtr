@@ -175,28 +175,37 @@ pub fn elsewhere(volumes: &mut Vec<Volume>, found: &mut Vec<Found>) {
         (apple, "auto-osx", Kind::MacOs, "macOS", MAC_OS),
     ];
     for handle in boot::find_handles::<SimpleFileSystem>().unwrap_or_default() {
-        let missing = |id: &str| !found.iter().any(|found| found.entry.id == id);
-        let mut wanted: Vec<_> =
-            systems.iter().filter(|system| system.0 && missing(system.1)).collect();
-        if wanted.is_empty() {
-            return;
-        }
         if volumes.iter().any(|volume| volume.handle == handle) || !is_partition(handle) {
             continue;
         }
         let Ok(mut volume) = Volume::open(handle) else { continue };
-        wanted.retain(|system| volume.has(system.4));
-        if wanted.is_empty() {
+        let mut any = false;
+        for (_, id, kind, title, path) in systems.iter().filter(|system| system.0) {
+            if !volume.has(path) {
+                continue;
+            }
+            any = true;
+            let before = found.iter().filter(|found| found.entry.kind == *kind).count();
+            let id = if before == 0 { id.to_string() } else { format!("{id}-{}", before + 1) };
+            let tools = found.iter().position(|found| !found.entry.kind.is_system());
+            let at = tools.unwrap_or(found.len());
+            found.insert(at, titled(&id, *kind, title, path, volumes.len()));
+        }
+        if any {
+            volumes.push(volume);
+        }
+    }
+    // Two of a name are told apart by the disk that they are on.
+    for (_, _, kind, title, _) in systems {
+        let same = || found.iter().filter(|found| found.entry.kind == kind);
+        if same().count() < 2 {
             continue;
         }
-        let tools = found.iter().position(|found| !found.entry.kind.is_system());
-        let at = tools.unwrap_or(found.len());
-        let new = wanted
-            .iter()
-            .map(|&&(_, id, kind, title, path)| titled(id, kind, title, path, volumes.len()));
-        let new: Vec<_> = new.collect();
-        found.splice(at..at, new);
-        volumes.push(volume);
+        for one in found.iter_mut().filter(|found| found.entry.kind == kind) {
+            if let Some(size) = volumes[one.volume].disk_size() {
+                one.entry.title = Some(format!("{title} ({} disk)", surtr::size(size)));
+            }
+        }
     }
 }
 
