@@ -2,7 +2,7 @@
 //!
 //! `bench <rounds> <directory> [loader]...` starts every loader, or only the ones named, once in
 //! each round, so that all of them see the same noise. It writes every time to `samples.csv` and
-//! the medians to `table.md`.
+//! the medians to `table.md`, with what each loader takes over the firmware starting Linux itself.
 //!
 //! The time begins when a stopwatch asks the firmware to load the loader, and ends when the
 //! kernel's clock starts. Each loader has ten entries, shows no menu, and starts the first
@@ -21,6 +21,8 @@ use testbed::{
     machine::{Architecture, Machine},
 };
 
+/// The firmware starts Linux itself, which is the least that a start can take.
+const NO_LOADER: &str = "no loader";
 const ENTRIES: usize = 10;
 const OPTIONS: &str = "quiet panic=-1";
 /// What an initrd of a distribution weighs.
@@ -43,7 +45,7 @@ fn main() {
     fs::create_dir_all(directory).unwrap();
 
     let loaders = [
-        ("no loader", kernel_itself()),
+        (NO_LOADER, kernel_itself()),
         ("surtr", entries("surtr", "timeout menu-disabled")),
         ("surtr, menu on a key", entries("surtr", "timeout 0")),
         ("systemd-boot", entries("systemd-boot", "timeout menu-disabled")),
@@ -79,16 +81,35 @@ fn main() {
     }
     fs::write(directory.join("samples.csv"), lines).unwrap();
 
-    let mut table = String::from("| loader | median | fastest | slowest |\n|---|---:|---:|---:|\n");
+    let mut table = String::from(
+        "| loader | median | over no loader | fastest | slowest |\n|---|---:|---:|---:|---:|\n",
+    );
     for Contender { name, .. } in &contenders {
-        let times = samples.get_mut(name).unwrap();
-        times.sort_by(f64::total_cmp);
-        let middle = (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0;
-        let (fastest, slowest) = (times[0], times[times.len() - 1]);
-        table += &format!("| {name} | {middle:.1} ms | {fastest:.1} ms | {slowest:.1} ms |\n");
+        let times = &samples[name];
+        // Compared within each round, as a computer that slows down slows all of them.
+        let over = match samples.get(NO_LOADER) {
+            Some(least) if *name != NO_LOADER => {
+                let over: Vec<f64> =
+                    times.iter().zip(least).map(|(time, least)| time - least).collect();
+                format!("{:.1} ms", median(&over))
+            }
+            _ => String::new(),
+        };
+        let fastest = times.iter().copied().fold(f64::INFINITY, f64::min);
+        let slowest = times.iter().copied().fold(0.0, f64::max);
+        table += &format!(
+            "| {name} | {:.1} ms | {over} | {fastest:.1} ms | {slowest:.1} ms |\n",
+            median(times)
+        );
     }
     fs::write(directory.join("table.md"), &table).unwrap();
     println!("\n{table}");
+}
+
+fn median(times: &[f64]) -> f64 {
+    let mut times = times.to_vec();
+    times.sort_by(f64::total_cmp);
+    f64::midpoint(times[(times.len() - 1) / 2], times[times.len() / 2])
 }
 
 /// Turns the machine on, and gives back the milliseconds that its loader took.
