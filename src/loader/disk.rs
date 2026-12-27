@@ -8,7 +8,7 @@ use alloc::{
 };
 use core::{ops::Deref, ptr::NonNull, slice};
 
-use surtr::gpt;
+use surtr::{Blake2b, Hash, gpt};
 use uefi::{
     CString16, Handle, Status,
     boot::{
@@ -100,12 +100,18 @@ pub struct Reading {
     size: usize,
     pages: Option<Pages>,
     done: usize,
+    hash: Option<Blake2b>,
 }
 
 /// The bytes read in one go. Some firmware fails at more.
 const PIECE: usize = 1 << 20;
 
 impl Reading {
+    /// Hashes the file while it's read.
+    pub fn hashed(self) -> Reading {
+        Reading { hash: Some(Blake2b::default()), ..self }
+    }
+
     /// The size of the file.
     pub fn size(&self) -> usize {
         self.size
@@ -125,7 +131,11 @@ impl Reading {
         if let Some(pages) = &mut self.pages
             && from < to
         {
-            read_exact(&mut self.file, pages.part(from, to))?;
+            let piece = pages.part(from, to);
+            read_exact(&mut self.file, piece)?;
+            if let Some(hash) = &mut self.hash {
+                hash.update(piece);
+            }
             self.done = to;
         }
         Ok(())
@@ -137,6 +147,14 @@ impl Reading {
             self.step()?;
         }
         self.pages.as_deref().ok_or(Status::ABORTED.into())
+    }
+
+    /// The hash of the whole file as it is in memory, if it was to be hashed.
+    pub fn hash(&mut self) -> uefi::Result<Option<Hash>> {
+        if self.hash.is_some() {
+            self.finish()?;
+        }
+        Ok(self.hash.clone().map(Blake2b::finish))
     }
 
     /// Puts the whole file into `buffer`, which is as large as it. What has been read already
@@ -198,15 +216,15 @@ pub struct Folder {
 }
 
 impl Folder {
-    /// The text of a small file.
-    pub fn read_text(&mut self, index: usize) -> uefi::Result<String> {
+    /// The bytes of a small file.
+    pub fn read(&mut self, index: usize) -> uefi::Result<Vec<u8>> {
         let Listed { name, size, .. } = &self.files[index];
         if *size > SMALL {
             return Err(Status::BAD_BUFFER_SIZE.into());
         }
         let mut bytes = alloc::vec![0; *size];
         read_exact(&mut open(&mut self.directory, name, FileMode::Read)?, &mut bytes)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(bytes)
     }
 }
 
@@ -240,7 +258,7 @@ impl Volume {
         file.set_position(RegularFile::END_OF_FILE)?;
         let size = file.get_position()? as usize;
         file.set_position(0)?;
-        Ok(Reading { file, size, pages: None, done: 0 })
+        Ok(Reading { file, size, pages: None, done: 0, hash: None })
     }
 
     /// The bytes of a small file.

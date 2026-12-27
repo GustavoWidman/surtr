@@ -6,13 +6,14 @@ use alloc::{
     vec::Vec,
 };
 
-use surtr::{Config, Entry, FileName, Kind, order, uki};
+use surtr::{Blake2b, Config, Entry, FileName, Kind, order, uki};
 use uefi::{boot, proto::media::fs::SimpleFileSystem, system};
 
 use super::{
     ARCHITECTURE,
     disk::{Volume, protocol},
     platform,
+    seal::Seal,
 };
 
 /// An entry and where it is.
@@ -22,6 +23,8 @@ pub struct Found {
     pub volume: usize,
     /// Its own file, if it has one: the directory, and the name as it is there.
     pub file: Option<(&'static str, FileName)>,
+    /// Why it may not be started, if that's so.
+    pub refused: Option<String>,
 }
 
 impl AsRef<Entry> for Found {
@@ -37,17 +40,18 @@ const MAC_OS: &str = "\\System\\Library\\CoreServices\\boot.efi";
 
 /// The entries on the first volume, which surtr was started from, and on the second, which
 /// extends it. In the order of the menu.
-pub fn entries(volumes: &mut [Volume], config: &Config, own: &str) -> Vec<Found> {
+pub fn entries(volumes: &mut [Volume], config: &Config, seal: &Seal, own: &str) -> Vec<Found> {
     let mut found = Vec::new();
     for (index, volume) in volumes.iter_mut().enumerate() {
         images(volume, index, &mut found);
-        files(volume, index, &mut found);
+        files(volume, index, seal, &mut found);
     }
-    for text in platform::from_host("io.systemd.boot.entries-extra:") {
+    let from_host = || platform::from_host("io.systemd.boot.entries-extra:");
+    for text in seal.is_open().then(from_host).into_iter().flatten() {
         if let Some((name, content)) = text.split_once('=')
             && let Ok(entry) = Entry::parse(&format!("{name}.conf"), content, ARCHITECTURE)
         {
-            found.push(Found { entry, volume: 0, file: None });
+            found.push(Found { entry, volume: 0, file: None, refused: None });
         }
     }
     found.sort_by(|a, b| order(&a.entry, &b.entry));
@@ -69,7 +73,7 @@ pub fn entries(volumes: &mut [Volume], config: &Config, own: &str) -> Vec<Found>
 
 fn titled(id: &str, kind: Kind, title: &str, program: &str, volume: usize) -> Found {
     let entry = Entry { title: Some(title.to_string()), ..Entry::new(id, kind, program) };
-    Found { entry, volume, file: None }
+    Found { entry, volume, file: None, refused: None }
 }
 
 /// Unified kernel images, which need no file beside them.
@@ -90,16 +94,18 @@ fn images(volume: &mut Volume, index: usize, found: &mut Vec<Found>) {
             entry,
             volume: index,
             file: name.clone().map(|name| (IMAGES, name)),
+            refused: None,
         }));
     }
 }
 
-fn files(volume: &mut Volume, index: usize, found: &mut Vec<Found>) {
+fn files(volume: &mut Volume, index: usize, seal: &Seal, found: &mut Vec<Found>) {
     let Some(mut folder) = volume.folder(ENTRIES, ".conf") else { return };
     // Versions of a system often share their kernel.
     let mut programs: Vec<(String, bool)> = Vec::new();
     for at in 0..folder.files.len() {
-        let Ok(text) = folder.read_text(at) else { continue };
+        let Ok(bytes) = folder.read(at) else { continue };
+        let text = String::from_utf8_lossy(&bytes);
         let file = &folder.files[at];
         let Ok(entry) = Entry::parse(&file.name, &text, ARCHITECTURE) else { continue };
         let known = programs.iter().find(|(path, _)| *path == entry.program);
@@ -112,7 +118,12 @@ fn files(volume: &mut Volume, index: usize, found: &mut Vec<Found>) {
             continue;
         }
         let name = FileName::parse(&file.name, ".conf").filter(|_| can_be_renamed(file));
-        found.push(Found { entry, volume: index, file: name.map(|name| (ENTRIES, name)) });
+        let refused = match seal {
+            Seal::Open => None,
+            _ => seal.check(&file.name, &Blake2b::hash(&bytes)).err(),
+        };
+        let file = name.map(|name| (ENTRIES, name));
+        found.push(Found { entry, volume: index, file, refused });
     }
 }
 

@@ -195,10 +195,9 @@ struct DeviceTreeFixup {
 }
 
 /// Gives the kernel a device tree instead of the firmware's own.
-pub fn install_device_tree(volume: &mut Volume, path: &str) -> uefi::Result {
-    let tree = volume.read(path)?;
+pub fn install_device_tree(tree: &[u8]) -> uefi::Result {
     let mut pages = Pages::new(tree.len(), MemoryType::ACPI_RECLAIM)?;
-    pages.bytes().copy_from_slice(&tree);
+    pages.bytes().copy_from_slice(tree);
     let firmware =
         boot::get_handle_for_protocol::<DeviceTreeFixup>().and_then(protocol::<DeviceTreeFixup>);
     if let Ok(mut firmware) = firmware {
@@ -212,7 +211,7 @@ pub fn install_device_tree(volume: &mut Volume, path: &str) -> uefi::Result {
         let mut status = call(&mut pages, &mut size);
         if status == Status::BUFFER_TOO_SMALL {
             pages = Pages::new(size, MemoryType::ACPI_RECLAIM)?;
-            pages.bytes()[..tree.len()].copy_from_slice(&tree);
+            pages.bytes()[..tree.len()].copy_from_slice(tree);
             status = call(&mut pages, &mut size);
         }
         if status.is_error() {

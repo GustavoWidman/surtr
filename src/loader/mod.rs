@@ -7,6 +7,7 @@ mod disk;
 mod find;
 mod menu;
 mod platform;
+mod seal;
 mod seed;
 mod start;
 mod variables;
@@ -28,6 +29,7 @@ use console::Keyboard;
 use disk::{Volume, protocol, reason};
 use find::Found;
 use menu::Screens;
+use seal::Seal;
 use start::Files;
 
 /// The machine, as the names of files have it.
@@ -95,6 +97,7 @@ struct Loader {
     volumes: Vec<Volume>,
     found: Vec<Found>,
     config: Config,
+    seal: Seal,
     variables: Variables,
     timeout: Timeout,
     report: Report,
@@ -125,7 +128,8 @@ impl Loader {
         platform::start_drivers(&mut volumes[0]);
         let extension = volumes[0].extension();
         volumes.extend(extension);
-        let found = find::entries(&mut volumes, &config, &own);
+        let seal = Seal::read(&mut volumes[0]);
+        let found = find::entries(&mut volumes, &config, &seal, &own);
 
         let timeout = variables.timeout.or(config.timeout).unwrap_or(Timeout::Hidden);
         let mut loader = Loader {
@@ -133,6 +137,7 @@ impl Loader {
             volumes,
             found,
             config,
+            seal,
             variables,
             timeout,
             report: Report::default(),
@@ -278,7 +283,8 @@ impl Loader {
         let mut start = Start::new(choice.index, choice.why);
         // What's wrong with the files will come up again when it's started.
         let found = &self.found[start.entry];
-        start.files = Files::open(&mut self.volumes[found.volume], &found.entry).ok();
+        let volume = &mut self.volumes[found.volume];
+        start.files = Files::open(volume, &found.entry, &self.seal).ok();
         if self.timeout == Timeout::Disabled {
             return Some(start);
         }
@@ -322,7 +328,8 @@ impl Loader {
         });
         let settings = surtr::menu::Settings {
             timeout: self.timeout,
-            editor: self.config.editor,
+            // Its command lines are not on the list of what was signed.
+            editor: self.config.editor && self.seal.is_open(),
             firmware: platform::has_setup(),
             preferred: match &self.variables.preferred {
                 Some(Pick::Pattern(name)) => {
@@ -331,7 +338,8 @@ impl Loader {
                 _ => None,
             },
         };
-        let answer = menu::ask(screens, &self.found, &mut self.volumes, at, settings, notice);
+        let (found, volumes) = (&self.found, &mut self.volumes);
+        let answer = menu::ask(screens, found, volumes, &self.seal, at, settings, notice);
         // Once the menu has waited, it doesn't do that again.
         self.timeout = Timeout::Forced;
         match answer.request {
@@ -364,6 +372,9 @@ impl Loader {
             Kind::PowerOff => platform::reset(ResetType::SHUTDOWN),
             _ => {}
         }
+        if let Some(what) = &self.found[start.entry].refused {
+            return Failure::Broken(what.clone());
+        }
         match self.count_try(start.entry) {
             Ok(counted) => self.report.counted = counted,
             // One that doesn't count can't run out of tries, and would start for ever if it's
@@ -377,7 +388,8 @@ impl Loader {
 
         let Found { entry, volume, .. } = &self.found[start.entry];
         let volume = &mut self.volumes[*volume];
-        let loaded = match start::load(volume, entry, start.options.as_deref(), start.files) {
+        let options = start.options.as_deref();
+        let loaded = match start::load(volume, entry, options, start.files, &self.seal) {
             Ok(loaded) => loaded,
             Err(what) => return Failure::Broken(what),
         };
@@ -411,7 +423,7 @@ impl Loader {
 
     /// Takes one of the tries of an entry, by renaming its file.
     fn count_try(&mut self, index: usize) -> Result<Counted, String> {
-        let Found { entry, volume, file } = &mut self.found[index];
+        let Found { entry, volume, file, .. } = &mut self.found[index];
         let Some((directory, name)) = file else { return Ok(Counted::No) };
         let Some(next) = name.taken() else { return Ok(Counted::No) };
         let path = format!("{directory}\\{next}");
