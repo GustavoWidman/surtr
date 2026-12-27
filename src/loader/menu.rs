@@ -19,6 +19,7 @@ use super::{
     disk::Volume,
     find::Found,
     platform,
+    seal::Seal,
     start::Files,
     variables,
 };
@@ -114,6 +115,7 @@ pub fn ask(
     screens: &mut Screens,
     found: &[Found],
     volumes: &mut [Volume],
+    seal: &Seal,
     at: usize,
     settings: Settings,
     notice: Option<String>,
@@ -187,8 +189,8 @@ pub fn ask(
         if !ahead.is_open && clock::now() >= ahead.from {
             ahead.is_open = true;
             let Found { entry, volume, .. } = &found[ahead.entry];
-            ahead.files =
-                Files::open(&mut volumes[*volume], entry).ok().filter(|files| files.size() <= room);
+            let files = Files::open(&mut volumes[*volume], entry, seal).ok();
+            ahead.files = files.filter(|files| files.size() <= room);
         }
         let reads = ahead.files.as_mut().is_some_and(Files::step);
         if !reads {

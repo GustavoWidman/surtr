@@ -40,6 +40,32 @@ fn hash(bytes: &[u8]) -> String {
     hex(&Blake2b::hash(bytes))
 }
 
+/// What `surtr-install --sign` does but for the signature: a list with the hashes of `files`, and
+/// the hash of that in surtr.
+fn sealed(mut esp: Partition, files: &[&str]) -> Partition {
+    let list: String = files
+        .iter()
+        .map(|name| {
+            let (path, bytes) = esp.files.iter().find(|(path, _)| path == name).unwrap();
+            format!("{}  {path}\n", hash(bytes))
+        })
+        .collect();
+    let seal = hash(list.as_bytes());
+    let fallback = architecture().fallback();
+    let (_, surtr) = esp.files.iter_mut().find(|(path, _)| *path == fallback).unwrap();
+    let mark = b"#### surtr seal: ";
+    let mut marks = (0..surtr.len()).filter(|&at| surtr[at..].starts_with(mark));
+    let (Some(at), None) = (marks.next(), marks.next()) else { panic!("not one seal in surtr") };
+    surtr[at + mark.len()..][..seal.len()].copy_from_slice(seal.as_bytes());
+    esp.file(&format!("EFI/surtr/{seal}.sums"), list)
+}
+
+/// Another content for a file that's there.
+fn change(esp: &mut Partition, name: &str, content: &str) {
+    let (_, bytes) = esp.files.iter_mut().find(|(path, _)| path == name).unwrap();
+    *bytes = content.into();
+}
+
 #[test]
 fn starts_the_newest_entry_with_all_it_needs() {
     let esp = esp("timeout 0")
@@ -371,4 +397,64 @@ fn remembers_what_is_set_in_the_menu() {
     running.press("ret");
     let said = running.finish();
     assert_eq!(said.get(1, "LoaderEntryPreferred"), Some("b.conf"));
+}
+
+#[test]
+fn starts_only_what_was_there_when_it_was_signed() {
+    let esp = esp("timeout 0")
+        .file("bad.img", "initrd")
+        .file("bad.dtb", "a device tree")
+        .file("good.img", vec![3; (1 << 20) + 5])
+        .file("good.dtb", "another device tree");
+    let esp = entry(esp, "a+3.conf", "sort-key a\noptions quiet");
+    let esp = entry(esp, "b.conf", "sort-key b\ninitrd /good.img\ninitrd /bad.img");
+    let esp = entry(esp, "c.conf", "sort-key c\ndevicetree /bad.dtb");
+    let good = "sort-key d\noptions quiet\ninitrd /good.img\ndevicetree /good.dtb";
+    let esp = entry(esp, "d+3.conf", good);
+    let files = ["bad.img", "bad.dtb", "good.img", "good.dtb"];
+    let entries =
+        ["a+3.conf", "b.conf", "c.conf", "d+3.conf"].map(|file| format!("loader/entries/{file}"));
+    let files: Vec<&str> = files.into_iter().chain(entries.iter().map(String::as_str)).collect();
+    let mut esp = sealed(esp, &files);
+    change(&mut esp, "loader/entries/a+3.conf", "linux /kernel.efi\nsort-key a\noptions evil");
+    change(&mut esp, "bad.img", "INITRD");
+    change(&mut esp, "bad.dtb", "a changed one");
+    let esp = entry(esp, "0.conf", "sort-key 0\noptions new");
+    let mut machine = Machine::new(architecture(), &[esp]);
+    machine.arguments.extend(
+        ["-smbios", "type=11,value=io.systemd.boot.kernel-cmdline-extra=from.host=1"]
+            .map(String::from),
+    );
+    let said = machine.start().finish();
+
+    assert_eq!(said.started(), ["\\kernel.efi"]);
+    assert_eq!(said.get(0, "options"), Some("quiet"));
+    let initrd = [&[3; (1 << 20) + 5][..], &[0; 3]].concat();
+    assert_eq!(said.get(0, "initrd"), Some(&*format!("{} {}", initrd.len(), hash(&initrd))));
+    assert_eq!(said.get(0, "devicetree"), Some(&*hex(b"another ")));
+    let report = report(&said, 0);
+    assert_eq!((&*report.entry, report.counted), ("d.conf", Counted::Yes));
+    let skipped: Vec<_> = report.skipped.iter().map(|(entry, _)| entry.as_str()).collect();
+    assert_eq!(skipped, ["0.conf", "a.conf", "b.conf", "c.conf"]);
+    assert!(report.skipped.iter().all(|(_, why)| why.contains("not one of the signed files")));
+    // Nothing of an entry that is refused is changed.
+    let left = disk::list(&machine.disks[0], 0, "loader/entries");
+    assert_eq!(left, ["0.conf", "a+3.conf", "b.conf", "c.conf", "d+2-1.conf"]);
+}
+
+#[test]
+fn starts_nothing_with_a_list_that_was_changed() {
+    let esp = entry(esp("timeout 0"), "a.conf", "title Alpha\noptions quiet");
+    let mut esp = sealed(esp, &["loader/entries/a.conf"]);
+    let list = esp.files.iter().find(|(path, _)| path.ends_with(".sums")).unwrap().0.clone();
+    change(&mut esp, &list, &format!("{}  loader/entries/a.conf\n", hash(b"else")));
+    let machine = Machine::new(architecture(), &[esp]);
+    let mut running = machine.start();
+    running.wait_for("The list of signed files was changed");
+    // There is no way around it by hand.
+    running.press("e");
+    running.press("ret");
+    running.wait_for("The list of signed files was changed");
+    let output = running.output();
+    assert!(!output.contains("probe: ") && !output.contains("quiet|"), "{output}");
 }

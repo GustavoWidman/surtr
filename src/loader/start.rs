@@ -8,7 +8,7 @@ use alloc::{
 };
 use core::ffi::c_void;
 
-use surtr::{Entry, Kind};
+use surtr::{Blake2b, Entry, Kind};
 use uefi::{
     Guid, Handle, Identify, Status, boot,
     boot::LoadImageSource,
@@ -25,7 +25,9 @@ use uefi::{
 
 use super::{
     disk::{Reading, Volume, protocol, reason},
-    platform, seed,
+    platform,
+    seal::Seal,
+    seed,
 };
 
 /// The files of an entry. They can be read bit by bit while the menu is up, so that nobody
@@ -41,12 +43,16 @@ pub struct Files {
 
 impl Files {
     /// Finds the files of an entry. The error names the one that's missing.
-    pub fn open(volume: &mut Volume, entry: &Entry) -> Result<Files, String> {
+    pub fn open(volume: &mut Volume, entry: &Entry, seal: &Seal) -> Result<Files, String> {
         let mut open = |path: &str| {
             volume.reading(path).map_err(|error| format!("{path}: {}", reason(error.status())))
         };
         let program = entry.kind.is_linux().then(|| open(&entry.program)).transpose()?;
-        let initrds = entry.initrds.iter().map(|path| open(path)).collect::<Result<_, _>>()?;
+        let initrds = entry.initrds.iter().map(|path| {
+            let initrd = open(path)?;
+            Ok(if seal.is_open() { initrd } else { initrd.hashed() })
+        });
+        let initrds = initrds.collect::<Result<_, String>>()?;
         Ok(Files { program, initrds })
     }
 
@@ -163,14 +169,14 @@ impl Drop for Offered {
 }
 
 /// What the program finds as its arguments.
-fn arguments(entry: &Entry, edited: Option<&str>) -> Option<String> {
+fn arguments(entry: &Entry, edited: Option<&str>, seal: &Seal) -> Option<String> {
     let mut options = match (edited, entry.kind) {
         (Some(edited), _) => Some(edited.to_string()),
         // The image has its own ones inside.
         (None, Kind::BundledUki) => None,
         (None, _) => entry.options.clone(),
     };
-    if entry.kind == Kind::Linux {
+    if entry.kind == Kind::Linux && seal.is_open() {
         for extra in platform::from_host("io.systemd.boot.kernel-cmdline-extra=") {
             let options = options.get_or_insert_default();
             options.push(' ');
@@ -198,14 +204,29 @@ pub fn load(
     entry: &Entry,
     edited: Option<&str>,
     files: Option<Files>,
+    seal: &Seal,
 ) -> Result<Loaded, String> {
     let said = |what: &str| {
         let what = what.to_string();
         move |error: uefi::Error| format!("{what}: {}", reason(error.status()))
     };
-    let Files { program, initrds } = match files {
+    let Files { program, mut initrds } = match files {
         Some(files) => files,
-        None => Files::open(volume, entry)?,
+        None => Files::open(volume, entry, seal)?,
+    };
+    // The kernel comes last, since a TPM measures it even if it doesn't start.
+    for (initrd, path) in initrds.iter_mut().zip(&entry.initrds) {
+        if let Some(hash) = initrd.hash().map_err(said(path))? {
+            seal.check(path, &hash)?;
+        }
+    }
+    let device_tree = match &entry.devicetree {
+        Some(path) => {
+            let tree = volume.read(path).map_err(said(path))?;
+            seal.check(path, &Blake2b::hash(&tree))?;
+            Some((path, tree))
+        }
+        None => None,
     };
     let path = volume.device_path(&entry.program).map_err(said(&entry.program))?;
     let image = match program {
@@ -220,16 +241,21 @@ pub fn load(
             boot::load_image(boot::image_handle(), source)
         }
     };
-    let image = image.map_err(said(&entry.program))?;
+    let image = image.map_err(|error| match error.status() {
+        Status::ACCESS_DENIED | Status::SECURITY_VIOLATION => {
+            format!("Secure Boot knows no signature of {}", entry.program)
+        }
+        _ => said(&entry.program)(error),
+    })?;
     let mut loaded = Loaded { image, initrd: None, arguments: Vec::new() };
 
-    if let Some(tree) = &entry.devicetree {
-        platform::install_device_tree(volume, tree).map_err(said(tree))?;
+    if let Some((path, tree)) = device_tree {
+        platform::install_device_tree(&tree).map_err(said(path))?;
     }
     if !initrds.is_empty() {
         loaded.initrd = Some(Offered::new(initrds).map_err(said("initrd"))?);
     }
-    if let Some(text) = arguments(entry, edited) {
+    if let Some(text) = arguments(entry, edited, seal) {
         loaded.arguments = text.encode_utf16().chain([0]).collect();
         let mut image = protocol::<LoadedImage>(image).map_err(said(&entry.program))?;
         let size = size_of_val(loaded.arguments.as_slice()) as u32;
