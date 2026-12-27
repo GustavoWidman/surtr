@@ -57,9 +57,10 @@ jobs:
           retention-days: 30
 
   # Of these runners only x86_64-linux has KVM, so the virtual machines run there: the loader
-  # for x86_64 on KVM, the one for aarch64 emulated, and NixOS installed with surtr.
+  # for x86_64 on KVM, the one for aarch64 emulated, and NixOS installed with surtr, which takes
+  # as long as the rest and has a runner of its own.
   nix:
-    name: nix ${{ matrix.system }}
+    name: ${{ matrix.name }}
     if: github.event_name == 'pull_request' || inputs.tests
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -67,15 +68,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - system: x86_64-linux
+          - name: nix x86_64-linux
+            system: x86_64-linux
             runner: ubuntu-24.04
-            skip: '[ ]'
-          - system: aarch64-linux
+            pick: 'removeAttrs checks [ "nixos" ]'
+          - name: nixos
+            system: x86_64-linux
+            runner: ubuntu-24.04
+            pick: '{ inherit (checks) nixos; }'
+          - name: nix aarch64-linux
+            system: aarch64-linux
             runner: ubuntu-24.04-arm
-            skip: '[ "nixos" "boots-x64" "boots-aa64" ]'
-          - system: aarch64-darwin
+            pick: 'removeAttrs checks [ "nixos" "boots-x64" "boots-aa64" ]'
+          - name: nix aarch64-darwin
+            system: aarch64-darwin
             runner: macos-15
-            skip: '[ ]'
+            pick: checks
     steps:
       - uses: actions/checkout@v5
       - name: Enable KVM
@@ -90,13 +98,13 @@ jobs:
             # nix builds one derivation at a time unless told otherwise
             max-jobs = auto
             system-features = nixos-test benchmark big-parallel kvm
-      - name: Build every check but the skipped ones
+      - name: Build the checks
         env:
           SYSTEM: ${{ matrix.system }}
-          SKIP: ${{ matrix.skip }}
+          PICK: ${{ matrix.pick }}
         run: |
           names=$(nix eval --raw ".#checks.$SYSTEM" \
-            --apply "checks: toString (builtins.attrNames (removeAttrs checks $SKIP))")
+            --apply "checks: toString (builtins.attrNames ($PICK))")
           set --
           for name in $names; do set -- "$@" ".#checks.$SYSTEM.$name"; done
           nix build --keep-going --print-build-logs "$@"
