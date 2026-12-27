@@ -110,7 +110,7 @@ boot.loader.surtr.enable = true;
 boot.loader.efi.canTouchEfiVariables = true;
 ```
 
-nixos writes its entries through its systemd-boot module, so `boot.loader.timeout` and the options of `boot.loader.systemd-boot` keep working, `configurationLimit` and `bootCounting` for example. `boot.loader.surtr` adds `background`, `sword` and `animation`.
+nixos writes its entries through its systemd-boot module, so `boot.loader.timeout` and the options of `boot.loader.systemd-boot` keep working, `configurationLimit` and `bootCounting` for example. `boot.loader.surtr` adds `background`, `sword`, `animation` and [`secureBoot.enable`](#secure-boot).
 
 anywhere else that uses the boot loader specification, take the two `.efi` files and `surtr-install` from the [newest release](https://github.com/GustavoWidman/surtr/releases/latest), put them in one directory, and run it. it needs `efibootmgr`:
 
@@ -129,6 +129,32 @@ to go back, delete surtr from the firmware's list. what was first before is firs
 sudo efibootmgr --bootnum 0004 --delete-bootnum
 sudo rm -r /boot/EFI/surtr
 ```
+
+## secure boot
+
+with secure boot on, the firmware starts only programs that are signed with a key it knows. surtr has the firmware load every program, so that covers surtr itself, the kernels, windows and any other bootloader. it doesn't cover initrds and command lines, which have no signature. whoever can write to the partition could put `init=/bin/sh` in an entry file, and the firmware wouldn't mind.
+
+so `surtr-install --sign` also makes a list with a hash of every entry file, initrd and device tree. the hash of that list goes into surtr, and then surtr gets signed. the firmware checks surtr, surtr checks the list, and the list covers the rest. change one of the files and its entry doesn't start. the next one does, and `SurtrReport` says why. the menu has no editor then.
+
+the keys come from [sbctl](https://github.com/Foxboron/sbctl). put the firmware's secure boot in setup mode first:
+
+```bash
+sudo sbctl create-keys
+# --microsoft keeps windows and the firmware of graphics cards working
+sudo sbctl enroll-keys --microsoft
+```
+
+and on nixos:
+
+```nix
+boot.loader.surtr.secureBoot.enable = true;
+```
+
+every rebuild compares the kernels and initrds on the partition with `/nix/store` before it signs, so a file that someone changed is replaced and not signed. entry files that nixos didn't write stay out of the list.
+
+anywhere else it's `sudo sh surtr-install --sign`, again after each new kernel or initrd. it signs what it finds on the partition.
+
+hashing takes time: 0.7 to 1 ms for each MB of initrd.
 
 ## as a library
 
@@ -150,10 +176,11 @@ assert_eq!(entries[choice.index].id, "nixos-42.conf");
 
 ## sharp edges
 
-- **no secure boot.** surtr isn't signed and doesn't enroll keys. with secure boot on, the firmware refuses to start it.
+- **secure boot needs your own keys.** no release of surtr is signed by microsoft, so without your key in the firmware it doesn't start.
+- **a signed systemd-boot undoes the list.** it starts any initrd with any command line. `surtr-install --sign` leaves it without a signature, but if you signed one yourself, delete it.
 - **uefi only.** x86_64 and aarch64. a machine that boots through a bios needs something older.
 - **linux 5.8 or newer.** surtr hands the initrd over in memory, and older kernels don't know to ask for it. they start without one.
-- **whoever has the keyboard has the machine.** `e` can add `init=/bin/sh` to a command line. put `editor no` in `loader.conf` if that's a problem.
+- **whoever has the keyboard has the machine.** `e` can add `init=/bin/sh` to a command line. put `editor no` in `loader.conf` if that's a problem. a signed surtr has no editor.
 - **grub's own entries stay grub's.** surtr doesn't read `grub.cfg`. it needs a distribution that writes entry files or unified kernel images.
 
 ## file structure
@@ -179,7 +206,7 @@ assert_eq!(entries[choice.index].id, "nixos-42.conf");
 
 ## releases
 
-every pull request runs the tests on x86_64-linux, aarch64-linux and aarch64-darwin. on x86_64-linux, ci also boots surtr in virtual machines, both architectures of it, and installs a nixos that has to come up, restart into another entry and come back.
+every pull request runs the tests on x86_64-linux, aarch64-linux and aarch64-darwin. on x86_64-linux, ci also boots surtr in virtual machines, both architectures of it, and installs a nixos that has to come up, restart into another entry and come back. another one does it with secure boot on, and has to refuse what was changed.
 
 a new version in `Cargo.toml` becomes a release once it's on `main`. ci publishes it to crates.io and to my cache, and `stable` moves to it. to download it instead of compiling it:
 
