@@ -35,6 +35,7 @@ mod choose;
 mod config;
 mod entry;
 pub mod gpt;
+pub mod menu;
 mod pattern;
 mod sha256;
 pub mod smbios;
