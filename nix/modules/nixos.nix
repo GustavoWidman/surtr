@@ -53,15 +53,41 @@ in
       default = true;
       description = "Whether the fire moves.";
     };
+
+    secureBoot.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether to sign surtr and the kernels, for a machine with Secure Boot. The keys are
+        those of sbctl in `/var/lib/sbctl`. {command}`sbctl create-keys` makes them, which has to
+        be done first, and {command}`sbctl enroll-keys --microsoft` gives them to the firmware.
+
+        The firmware checks what is signed: surtr, the kernels and the programs of
+        {option}`boot.loader.systemd-boot.extraEntries`. surtr checks everything else that a
+        kernel gets: the initrd, the command line and the device tree. It starts them only as
+        they were when NixOS installed them, and the menu has no editor. Entry files that NixOS
+        didn't write don't start.
+
+        systemd-boot has no signature then, since it checks none of that. surtr takes its
+        place as the program that the firmware falls back to.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.secureBoot.enable -> config.boot.loader.systemd-boot.xbootldrMountPoint == null;
+        message = "boot.loader.surtr.secureBoot needs the kernels on the EFI system partition, so boot.loader.systemd-boot.xbootldrMountPoint can't be set";
+      }
+    ];
     boot.loader.systemd-boot = {
       enable = true;
       # after systemd-boot has put itself first or at the path for removable disks
       extraInstallCommands = lib.mkAfter ''
         ${lib.getExe (self.packages.${system}.surtr-install.override { surtr = cfg.package; })} \
           --esp ${lib.escapeShellArg efi.efiSysMountPoint} --config ${settings} \
+          ${lib.optionalString cfg.secureBoot.enable "--sign --nixos"} \
           ${lib.optionalString (!efi.canTouchEfiVariables) "--removable"} \
           ''${NIXOS_INSTALL_BOOTLOADER:+--first}
       '';
