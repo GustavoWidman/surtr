@@ -1,0 +1,19 @@
+[package]
+name = "surtr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A small, fast UEFI bootloader with a menu that's nice to look at, compatible with systemd-boot"
+license = "MIT"
+repository = "https://github.com/GustavoWidman/surtr"
+readme = "readme.md"
+keywords = ["bootloader", "uefi", "boot", "nixos", "no-std"]
+categories = ["embedded", "no-std", "os"]
+include = ["/src", "/LICENSE", "/readme.md"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
