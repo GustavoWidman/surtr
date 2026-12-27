@@ -31,6 +31,7 @@
 
 extern crate alloc;
 
+mod blake2b;
 mod choose;
 mod config;
 pub mod draw;
@@ -39,19 +40,18 @@ pub mod gpt;
 pub mod menu;
 mod pattern;
 mod report;
-mod sha256;
 pub mod smbios;
 mod text;
 mod tries;
 pub mod uki;
 mod version;
 
+pub use blake2b::{Blake2b, Hash, hashes, parse as parse_hash};
 pub use choose::{Choice, Variables, Why, choose, fallback, order};
 pub use config::{Config, ConsoleMode, Pick, RebootOnError, Timeout};
 pub use entry::{Entry, Invalid, Kind, Label};
 pub use pattern::matches;
 pub use report::{Counted, Report};
-pub use sha256::Sha256;
 pub use text::pairs;
 pub use tries::{FileName, Tries};
 pub use version::compare as compare_versions;

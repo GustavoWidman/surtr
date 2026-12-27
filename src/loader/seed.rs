@@ -5,7 +5,7 @@
 //! half replaces the file, the other goes to the kernel. The file is replaced first, so no two
 //! boots get the same.
 
-use surtr::Sha256;
+use surtr::Blake2b;
 use uefi::{Guid, boot, boot::MemoryType, cstr16, guid, proto::rng::Rng};
 
 use super::{
@@ -21,7 +21,7 @@ const SIZE: usize = 32;
 
 /// Leaves a seed for the kernel, if there is anything to make one of.
 pub fn install(volume: &mut Volume) {
-    let mut hash = Sha256::default();
+    let mut hash = Blake2b::default();
     // The size in front of each part keeps parts apart.
     let mut mix = |part: &[u8]| {
         hash.update(&(part.len() as u64).to_le_bytes());
@@ -52,7 +52,7 @@ pub fn install(volume: &mut Volume) {
     }
     let key = hash.finish();
     let half = |which: u8| {
-        let mut hash = Sha256::default();
+        let mut hash = Blake2b::default();
         hash.update(&key);
         hash.update(&[which]);
         hash.finish()

@@ -2,7 +2,7 @@
 //!
 //! The machines are of this computer's architecture. `SURTR_ARCH=x64` or `aa64` picks one.
 
-use surtr::{Counted, Report, Sha256, Why};
+use surtr::{Blake2b, Counted, Report, Why};
 use testbed::{
     disk::{self, ESP, Partition, XBOOTLDR},
     machine::{Architecture, Machine, Said},
@@ -37,9 +37,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    let mut hash = Sha256::default();
-    hash.update(bytes);
-    hex(&hash.finish())
+    hex(&Blake2b::hash(bytes))
 }
 
 #[test]
