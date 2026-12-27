@@ -1,3 +1,6 @@
+[workspace]
+members = ["testbed"]
+
 [package]
 name = "surtr"
 version = "0.1.0"
