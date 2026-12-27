@@ -1,0 +1,339 @@
+//! Boots surtr in virtual machines, and checks what a program that it starts gets to see.
+//!
+//! The machines are of this computer's architecture. `SURTR_ARCH=x64` or `aa64` picks one.
+
+use surtr::{Counted, Report, Sha256, Why};
+use testbed::{
+    disk::{self, ESP, Partition, XBOOTLDR},
+    machine::{Architecture, Machine, Said},
+};
+
+fn architecture() -> Architecture {
+    match std::env::var("SURTR_ARCH").as_deref() {
+        Ok("x64") => Architecture::X64,
+        Ok("aa64") => Architecture::Aa64,
+        _ => Architecture::native(),
+    }
+}
+
+/// A partition with surtr on it, a kernel that is a probe, and these settings.
+fn esp(settings: &str) -> Partition {
+    Partition::new(ESP)
+        .file(&architecture().fallback(), architecture().program("surtr"))
+        .file("kernel.efi", architecture().program("probe"))
+        .file("loader/loader.conf", settings)
+}
+
+fn entry(partition: Partition, file: &str, rest: &str) -> Partition {
+    partition.file(&format!("loader/entries/{file}"), format!("linux /kernel.efi\n{rest}\n"))
+}
+
+fn report(said: &Said, probe: usize) -> Report {
+    Report::parse(&said.get(probe, "SurtrReport").unwrap().replace(';', "\n"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn hash(bytes: &[u8]) -> String {
+    let mut hash = Sha256::default();
+    hash.update(bytes);
+    hex(&hash.finish())
+}
+
+#[test]
+fn starts_the_newest_entry_with_all_it_needs() {
+    let esp = esp("timeout 0")
+        .file("first.img", "one")
+        .file("second.img", vec![2; 3 << 20])
+        .file("loader/random-seed", [1; 32]);
+    let esp = entry(esp, "old.conf", "title Old\nversion 1\nsort-key os");
+    let esp = entry(
+        esp,
+        "new.conf",
+        "title New\nversion 2\nsort-key os\noptions quiet\noptions init=/sbin/init\n\
+         initrd /first.img\ninitrd /second.img",
+    );
+    let machine = Machine::new(architecture(), &[esp]);
+    let said = machine.start().finish();
+
+    assert_eq!(said.started(), ["\\kernel.efi"]);
+    let get = |name| said.get(0, name);
+    assert_eq!(get("device"), Some("true"));
+    assert_eq!(get("options"), Some("quiet init=/sbin/init"));
+    // Each part starts at a multiple of four.
+    let initrd = [&b"one\0"[..], &[2; 3 << 20]].concat();
+    assert_eq!(get("initrd"), Some(&*format!("{} {}", initrd.len(), hash(&initrd))));
+
+    assert!(get("LoaderInfo").unwrap().starts_with("surtr "));
+    assert_eq!(get("LoaderEntrySelected"), Some("new.conf"));
+    let entries = get("LoaderEntries").unwrap();
+    assert!(entries.starts_with("new.conf|old.conf"), "{entries}");
+    assert_eq!(get("LoaderDevicePartUUID"), Some("01010101-0101-0101-0101-010101010101"));
+    let own = format!("\\{}", architecture().fallback().replace('/', "\\"));
+    assert_eq!(get("LoaderImageIdentifier"), Some(&*own));
+    let time = |name| get(name).unwrap().parse::<u64>().unwrap();
+    assert!(time("LoaderTimeInitUSec") < time("LoaderTimeExecUSec"));
+    assert_eq!(get("LoaderTimeMenuUSec"), None);
+    assert_eq!(get("LoaderBootCountPath"), None);
+    let report = report(&said, 0);
+    assert_eq!(report.entry, "new.conf");
+    assert_eq!((report.why, report.counted), (Some(Why::First), Counted::No));
+    assert_eq!(report.skipped, []);
+
+    // The kernel's half of the seed is not what's left for the next boot.
+    let seed = get("seed").unwrap();
+    let left = hex(&disk::read(&machine.disks[0], 0, "loader/random-seed"));
+    assert_eq!((seed.len(), left.len()), (64, 64));
+    assert_ne!(seed, left);
+    assert_ne!(left, hex(&[1; 32]));
+}
+
+#[test]
+fn counts_the_tries_until_there_are_none() {
+    let esp = entry(esp("timeout 0"), "old.conf", "sort-key os\nversion 1");
+    let esp = entry(esp, "new+2.conf", "sort-key os\nversion 2\noptions then:reset");
+    let machine = Machine::new(architecture(), &[esp]);
+    let said = machine.start().finish();
+
+    let started: Vec<_> = (0..3).map(|probe| said.get(probe, "LoaderEntrySelected")).collect();
+    assert_eq!(started, [Some("new.conf"), Some("new.conf"), Some("old.conf")]);
+    let counts: Vec<_> = (0..3).map(|probe| said.get(probe, "LoaderBootCountPath")).collect();
+    let path = |file: &str| format!("\\loader\\entries\\{file}");
+    let (first, second) = (path("new+1-1.conf"), path("new+0-2.conf"));
+    assert_eq!(counts, [Some(&*first), Some(&*second), None]);
+    assert_eq!(report(&said, 0).counted, Counted::Yes);
+    let files = disk::list(&machine.disks[0], 0, "loader/entries");
+    assert_eq!(files, ["new+0-2.conf", "old.conf"]);
+}
+
+#[test]
+fn passes_over_an_entry_whose_try_it_cannot_count() {
+    let esp = entry(esp("timeout 0"), "old.conf", "sort-key os\nversion 1");
+    let esp = entry(esp, "new+3.conf", "sort-key os\nversion 2");
+    let mut machine = Machine::new(architecture(), &[esp]);
+    machine.writable = false;
+    let said = machine.start().finish();
+
+    assert_eq!(said.started().len(), 1);
+    let report = report(&said, 0);
+    assert_eq!(report.entry, "old.conf");
+    let [(skipped, reason)] = report.skipped.as_slice() else { panic!("{report:?}") };
+    assert_eq!(skipped, "new.conf");
+    assert!(reason.contains("could not be counted"), "{reason}");
+}
+
+#[test]
+fn starts_an_entry_without_counting_if_there_is_no_other() {
+    let esp = entry(esp("timeout 0"), "only+3.conf", "");
+    let mut machine = Machine::new(architecture(), &[esp]);
+    machine.writable = false;
+    let said = machine.start().finish();
+
+    let report = report(&said, 0);
+    assert_eq!((&*report.entry, report.counted), ("only.conf", Counted::Failed));
+    assert_eq!(report.skipped, []);
+}
+
+#[test]
+fn leaves_an_entry_uncounted_whose_file_is_read_only() {
+    let mut esp = entry(esp("timeout 0"), "new+3.conf", "");
+    esp.read_only.push("loader/entries/new+3.conf".into());
+    let machine = Machine::new(architecture(), &[esp]);
+    let said = machine.start().finish();
+
+    assert_eq!(said.get(0, "LoaderEntrySelected"), Some("new.conf"));
+    assert_eq!(report(&said, 0).counted, Counted::No);
+    assert_eq!(disk::list(&machine.disks[0], 0, "loader/entries"), ["new+3.conf"]);
+}
+
+#[test]
+fn goes_on_with_the_next_entry_if_one_is_broken() {
+    let esp = esp("timeout 0").file("broken.efi", "MZ, but nothing else");
+    let esp = entry(esp, "a.conf", "sort-key a\ninitrd /missing.img")
+        .file("loader/entries/b.conf", "sort-key b\nlinux /broken.efi");
+    let esp = entry(esp, "c.conf", "sort-key c\noptions then:fail");
+    let esp = entry(esp, "d.conf", "sort-key d");
+    let machine = Machine::new(architecture(), &[esp]);
+    let said = machine.start().finish();
+
+    assert_eq!(said.get(0, "LoaderEntrySelected"), Some("c.conf"));
+    assert_eq!(said.get(1, "LoaderEntrySelected"), Some("d.conf"));
+    let report = report(&said, 1);
+    let skipped: Vec<_> = report.skipped.iter().map(|(entry, _)| entry.as_str()).collect();
+    assert_eq!(skipped, ["a.conf", "b.conf", "c.conf"]);
+    assert!(report.skipped[0].1.contains("missing.img"), "{report:?}");
+}
+
+#[test]
+fn does_what_the_system_asked_for() {
+    let system = "options set:LoaderEntryOneShot=other.conf set:LoaderEntryLastBooted=x then:reset";
+    let esp =
+        entry(esp("timeout 0\ndefault @saved"), "main.conf", &format!("sort-key a\n{system}"));
+    let esp =
+        entry(esp, "other.conf", "sort-key b\noptions set:LoaderEntryDefault=third* then:reset");
+    let esp = entry(esp, "third.conf", "sort-key c");
+    let machine = Machine::new(architecture(), &[esp]);
+    let said = machine.start().finish();
+
+    let started: Vec<_> = (0..3).map(|probe| said.get(probe, "LoaderEntrySelected")).collect();
+    assert_eq!(started, [Some("main.conf"), Some("other.conf"), Some("third.conf")]);
+    let why: Vec<_> = (0..3).map(|probe| report(&said, probe).why).collect();
+    assert_eq!(why, [Some(Why::First), Some(Why::OneShot), Some(Why::DefaultVariable)]);
+    // It counts once, and what is asked for once isn't what the machine remembers.
+    assert_eq!(said.get(1, "LoaderEntryOneShot"), None);
+    assert_eq!(said.get(0, "LoaderEntryLastBooted"), Some("main.conf"));
+    assert_eq!(said.get(1, "LoaderEntryLastBooted"), Some("x"));
+    assert_eq!(said.get(2, "LoaderEntryLastBooted"), Some("third.conf"));
+}
+
+#[test]
+fn finds_entries_on_the_partition_that_extends_its_own() {
+    let xbootldr = Partition::new(XBOOTLDR).file("kernel.efi", architecture().program("probe"));
+    let xbootldr = entry(xbootldr, "far.conf", "sort-key a\noptions far");
+    let esp = entry(esp("timeout 0"), "near.conf", "sort-key b");
+    let machine = Machine::new(architecture(), &[esp, xbootldr]);
+    let said = machine.start().finish();
+
+    assert_eq!(said.get(0, "options"), Some("far"));
+    let entries = said.get(0, "LoaderEntries").unwrap();
+    assert!(entries.starts_with("far.conf|near.conf"), "{entries}");
+}
+
+#[test]
+fn starts_unified_kernel_images_and_their_profiles() {
+    let release = "ID=os\nPRETTY_NAME=Unified\nVERSION_ID=7\n";
+    let image = testbed::unified(
+        &architecture().program("probe"),
+        &[
+            (".osrel", release),
+            (".cmdline", "then:reset"),
+            (".profile", "ID=main"),
+            (".profile", "ID=reset\nTITLE=Reset"),
+        ],
+    );
+    let esp = esp("timeout 0\ndefault os-7.efi@reset").file("EFI/Linux/os-7+3.efi", image);
+    let machine = Machine::new(architecture(), &[esp]);
+    let said = machine.start().finish();
+
+    assert_eq!(said.started(), ["\\EFI\\Linux\\os-7+2-1.efi"]);
+    assert_eq!(said.get(0, "options"), Some("@1"));
+    assert_eq!(said.get(0, "LoaderBootCountPath"), Some("\\EFI\\Linux\\os-7+2-1.efi"));
+    let entries = said.get(0, "LoaderEntries").unwrap();
+    assert!(entries.starts_with("os-7.efi|os-7.efi@reset"), "{entries}");
+}
+
+#[test]
+fn takes_what_the_host_of_the_machine_says() {
+    let esp = entry(esp("timeout 0"), "os.conf", "options quiet");
+    let mut machine = Machine::new(architecture(), &[esp]);
+    machine.arguments.extend(
+        ["-smbios", "type=11,value=io.systemd.boot.kernel-cmdline-extra=from.host=1"]
+            .map(String::from),
+    );
+    let said = machine.start().finish();
+    assert_eq!(said.get(0, "options"), Some("quiet from.host=1"));
+}
+
+#[test]
+fn starts_what_is_picked_in_the_menu() {
+    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha\nsort-key a");
+    let esp = entry(esp, "b-1.conf", "title Beta\nsort-key b\nversion 1\noptions old");
+    let esp = entry(esp, "b-2.conf", "title Beta\nsort-key b\nversion 2\noptions new");
+    let machine = Machine::new(architecture(), &[esp]);
+    let mut running = machine.start();
+    running.wait_for("> Alpha");
+    running.press("down");
+    running.wait_for("> Beta");
+    running.press("right");
+    running.wait_for("> 2");
+    running.press("down");
+    running.wait_for("> 1");
+    running.press("ret");
+    let said = running.finish();
+
+    assert_eq!(said.get(0, "options"), Some("old"));
+    assert_eq!(report(&said, 0).why, Some(Why::Picked));
+    assert!(said.get(0, "LoaderTimeMenuUSec").is_some());
+}
+
+#[test]
+fn starts_by_itself_once_the_wait_is_over() {
+    let esp = entry(esp("timeout 2"), "a.conf", "title Alpha\noptions waited");
+    let machine = Machine::new(architecture(), &[esp]);
+    let mut running = machine.start();
+    running.wait_for("starts in 2");
+    running.wait_for("starts in 1");
+    let said = running.finish();
+    assert_eq!(said.get(0, "options"), Some("waited"));
+    assert_eq!(report(&said, 0).why, Some(Why::First));
+}
+
+#[test]
+fn starts_with_a_command_line_that_was_edited() {
+    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha\noptions quiet");
+    let machine = Machine::new(architecture(), &[esp]);
+    let mut running = machine.start();
+    running.wait_for("> Alpha");
+    running.press("e");
+    running.wait_for("quiet|");
+    running.type_text(" single");
+    running.wait_for("single|");
+    running.press("ret");
+    assert_eq!(running.finish().get(0, "options"), Some("quiet single"));
+}
+
+#[test]
+fn comes_back_to_the_menu_when_a_program_ends() {
+    let esp = entry(esp("timeout 0"), "a.conf", "title Alpha\nsort-key a\noptions then:exit");
+    let esp = entry(esp, "b.conf", "title Beta\nsort-key b\noptions beta");
+    let machine = Machine::new(architecture(), &[esp]);
+    let mut running = machine.start();
+    running.wait_for("probe: done");
+    running.wait_for("> Alpha");
+    running.press("down");
+    running.wait_for("> Beta");
+    running.press("ret");
+    let said = running.finish();
+    assert_eq!(said.get(1, "options"), Some("beta"));
+}
+
+#[test]
+fn finds_windows_on_another_disk() {
+    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha");
+    let mut machine = Machine::new(architecture(), &[esp]);
+    let windows = Partition::new(ESP)
+        .file("EFI/Microsoft/Boot/bootmgfw.efi", architecture().program("probe"));
+    machine.add_disk(&[windows]);
+    let mut running = machine.start();
+    running.wait_for("Windows");
+    running.press("w");
+    running.wait_for("> Windows");
+    running.press("ret");
+    let said = running.finish();
+    assert_eq!(said.started(), ["\\EFI\\Microsoft\\Boot\\bootmgfw.efi"]);
+    assert_eq!(said.get(0, "seed"), None);
+}
+
+#[test]
+fn remembers_what_is_set_in_the_menu() {
+    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha\nsort-key a");
+    let esp = entry(esp, "b.conf", "title Beta\nsort-key b\noptions beta then:reset");
+    let machine = Machine::new(architecture(), &[esp]);
+    let mut running = machine.start();
+    running.wait_for("> Alpha");
+    running.press("down");
+    running.wait_for("> Beta");
+    running.press("d");
+    running.wait_for("starts by itself");
+    running.press("ret");
+    running.wait_for("probe: done");
+    // The next boot begins on it.
+    running.wait_for("> Beta");
+    running.press("up");
+    running.wait_for("> Alpha");
+    running.press("ret");
+    let said = running.finish();
+    assert_eq!(said.get(1, "LoaderEntryPreferred"), Some("b.conf"));
+}
