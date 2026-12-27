@@ -3,13 +3,13 @@
 
 use alloc::{format, string::String, vec::Vec};
 
-use surtr::{Pick, Report, Timeout, Variables};
+use surtr::{Pick, Report, Timeout, Variables, boot_option};
 use uefi::{
-    CStr16, Guid, cstr16, guid,
+    CStr16, CString16, Guid, cstr16, guid,
     runtime::{self, VariableAttributes, VariableVendor},
 };
 
-use super::{clock, platform};
+use super::{clock, disk::partition_name, platform};
 
 const LOADER: VariableVendor = VariableVendor(guid!("4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"));
 const LOST: VariableAttributes =
@@ -150,6 +150,19 @@ pub fn introduce(started: u64) {
 pub fn list<'a>(ids: impl Iterator<Item = &'a str>) {
     let list: Vec<u8> = ids.flat_map(utf16).collect();
     let _ = write(cstr16!("LoaderEntries"), &LOADER, false, &list);
+}
+
+/// The partitions that the firmware starts from, in the order in which it tries them.
+pub fn boot_order() -> Vec<String> {
+    const FIRMWARE: VariableVendor = VariableVendor::GLOBAL_VARIABLE;
+    let read = |name: &CStr16| Some(runtime::get_variable_boxed(name, &FIRMWARE).ok()?.0);
+    let order = read(cstr16!("BootOrder")).unwrap_or_default();
+    let partition = |&number: &[u8; 2]| {
+        let name = format!("Boot{:04X}", u16::from_le_bytes(number));
+        let option = read(&CString16::try_from(name.as_str()).ok()?)?;
+        Some(partition_name(boot_option::partition(&option)?))
+    };
+    order.as_chunks().0.iter().filter_map(partition).collect()
 }
 
 /// Leaves a report for the system.

@@ -4,6 +4,7 @@
 //! Words in its options tell it what to do next:
 //!
 //! - `set:Name=value` sets a variable of the loader interface that outlives the boot,
+//! - `boots:` and the GUID of a partition adds that to what the firmware knows to start,
 //! - `then:reset`, `then:exit`, `then:fail` and `then:hang` say how it ends. It turns the
 //!   machine off otherwise.
 //!

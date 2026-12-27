@@ -14,6 +14,7 @@ use super::{
     disk::{Volume, protocol},
     platform,
     seal::Seal,
+    variables,
 };
 
 /// An entry and where it is.
@@ -189,7 +190,8 @@ pub fn elsewhere(volumes: &mut Vec<Volume>, found: &mut Vec<Found>) {
     // The firmware may find the disks in another order next time. The ids have to stay, since one
     // of them can be what starts by itself.
     others.sort_by(|(a, _), (b, _)| a.cmp(b));
-    for (_, mut volume) in others {
+    let mut more: Vec<(Option<String>, Found)> = Vec::new();
+    for (partition, mut volume) in others {
         let mut any = false;
         for (_, id, kind, path) in systems.iter().filter(|system| system.0) {
             if !volume.has(path) {
@@ -200,16 +202,27 @@ pub fn elsewhere(volumes: &mut Vec<Volume>, found: &mut Vec<Found>) {
                 Kind::Windows => windows(&mut volume),
                 _ => "macOS".to_string(),
             };
-            let before = found.iter().filter(|found| found.entry.kind == *kind).count();
+            let all = found.iter().chain(more.iter().map(|(_, found)| found));
+            let before = all.filter(|found| found.entry.kind == *kind).count();
             let id = if before == 0 { id.to_string() } else { format!("{id}-{}", before + 1) };
-            let tools = found.iter().position(|found| !found.entry.kind.is_system());
-            let at = tools.unwrap_or(found.len());
-            found.insert(at, titled(&id, *kind, &title, path, volumes.len()));
+            more.push((partition.clone(), titled(&id, *kind, &title, path, volumes.len())));
         }
         if any {
             volumes.push(volume);
         }
     }
+    if more.len() > 1 {
+        // The one that is started most is likely the one that the firmware would rather start.
+        let order = variables::boot_order();
+        let place = |partition: &Option<String>| {
+            let place = order.iter().position(|other| Some(other) == partition.as_ref());
+            place.unwrap_or(order.len())
+        };
+        more.sort_by_key(|(partition, _)| place(partition));
+    }
+    let tools = found.iter().position(|found| !found.entry.kind.is_system());
+    let at = tools.unwrap_or(found.len());
+    found.splice(at..at, more.into_iter().map(|(_, found)| found));
     name_disks(volumes, found);
 }
 

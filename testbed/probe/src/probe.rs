@@ -13,7 +13,7 @@ use core::{
 
 use surtr::Blake2b;
 use uefi::{
-    CStr16, CString16, Guid, Status, boot, guid,
+    CStr16, CString16, Guid, Status, boot, cstr16, guid,
     proto::{
         console::serial::Serial,
         device_path::{
@@ -32,6 +32,10 @@ const REPORT: VariableVendor = VariableVendor(guid!("29643a5a-0699-403d-9462-1fa
 const INITRD: Guid = guid!("5568e427-68fc-4f3d-ac74-ca555231cc68");
 const SEED: Guid = guid!("1ce1e5bc-7ceb-42f2-81e5-8aadf180f57b");
 const DEVICE_TREE: Guid = guid!("b1b621d5-f19c-41a5-830b-d9152c69aae0");
+
+const KEPT: VariableAttributes = VariableAttributes::NON_VOLATILE
+    .union(VariableAttributes::BOOTSERVICE_ACCESS)
+    .union(VariableAttributes::RUNTIME_ACCESS);
 
 fn say(line: &str) {
     let ports = boot::find_handles::<Serial>().unwrap_or_default();
@@ -164,6 +168,9 @@ fn main() -> Status {
         let value: Vec<u8> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
         set(&name, &value);
     }
+    for partition in options.split(' ').filter_map(|word| word.strip_prefix("boots:")) {
+        add_boot_option(Guid::try_parse(partition).unwrap());
+    }
     say("done");
     match options.split(' ').find_map(|word| word.strip_prefix("then:")) {
         Some("reset") => runtime::reset(ResetType::COLD, Status::SUCCESS, None),
@@ -176,10 +183,27 @@ fn main() -> Status {
 }
 
 fn set(name: &CStr16, value: &[u8]) {
-    let kept = VariableAttributes::NON_VOLATILE
-        | VariableAttributes::BOOTSERVICE_ACCESS
-        | VariableAttributes::RUNTIME_ACCESS;
-    runtime::set_variable(name, &LOADER, kept, value).unwrap();
+    runtime::set_variable(name, &LOADER, KEPT, value).unwrap();
+}
+
+/// Adds a boot option for a file on a partition, behind those that are there.
+fn add_boot_option(partition: Guid) {
+    const FIRMWARE: VariableVendor = VariableVendor::GLOBAL_VARIABLE;
+    const NUMBER: u16 = 0x0042;
+    let mut path = Vec::from([4, 1, 42, 0, 1, 0, 0, 0]);
+    path.extend([0; 16]);
+    path.extend(partition.to_bytes());
+    path.extend([2, 2, 0x7f, 0xff, 4, 0]);
+    let mut option = Vec::from([1, 0, 0, 0]);
+    option.extend((path.len() as u16).to_le_bytes());
+    option.extend("Windows\0".encode_utf16().flat_map(u16::to_le_bytes));
+    option.extend(path);
+    let name = CString16::try_from(format!("Boot{NUMBER:04X}").as_str()).unwrap();
+    runtime::set_variable(&name, &FIRMWARE, KEPT, &option).unwrap();
+    let order = runtime::get_variable_boxed(cstr16!("BootOrder"), &FIRMWARE);
+    let mut order = order.map(|(order, _)| order.to_vec()).unwrap_or_default();
+    order.extend(NUMBER.to_le_bytes());
+    runtime::set_variable(cstr16!("BootOrder"), &FIRMWARE, KEPT, &order).unwrap();
 }
 
 #[panic_handler]
