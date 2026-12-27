@@ -36,6 +36,7 @@ mod config;
 mod entry;
 pub mod gpt;
 mod pattern;
+pub mod smbios;
 mod text;
 mod tries;
 pub mod uki;
