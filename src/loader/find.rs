@@ -176,6 +176,7 @@ fn is_loader_of_same_entries(volume: &mut Volume, path: &str) -> bool {
 /// Looks for Windows and macOS on all other partitions, and adds what it finds in front of the
 /// tools. This takes longer, so it's for when someone looks at the menu or asks for one of them.
 pub fn elsewhere(volumes: &mut Vec<Volume>, found: &mut Vec<Found>) {
+    platform::wake_disks();
     let apple = system::firmware_vendor().to_string().starts_with("Apple");
     let systems =
         [(true, "auto-windows", Kind::Windows, WINDOWS), (apple, "auto-osx", Kind::MacOs, MAC_OS)];

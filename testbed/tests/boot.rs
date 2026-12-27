@@ -332,9 +332,7 @@ fn comes_back_to_the_menu_when_a_program_ends() {
 fn finds_windows_on_another_disk() {
     let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha");
     let mut machine = Machine::new(architecture(), &[esp]);
-    let windows = Partition::new(ESP)
-        .file("EFI/Microsoft/Boot/bootmgfw.efi", architecture().program("probe"));
-    machine.add_disk(&[windows]);
+    machine.add_disk(&[windows(0)]);
     let mut running = machine.start();
     running.wait_for("Windows");
     running.press("w");
@@ -349,14 +347,9 @@ fn finds_windows_on_another_disk() {
 fn keeps_one_of_two_windows_as_what_starts_by_itself() {
     let esp = entry(esp("timeout menu-force\ndefault a.conf"), "a.conf", "title Alpha");
     let mut machine = Machine::new(architecture(), &[esp]);
-    for size in [0, 100 << 20] {
-        let windows = Partition::new(ESP)
-            .file("EFI/Microsoft/Boot/bootmgfw.efi", architecture().program("probe"))
-            .file("size", vec![1; size]);
-        // Partitions have the id of their place on the disk, and these two have to be different.
-        let nothing = Partition::new([7; 16]);
-        machine.add_disk(&if size == 0 { vec![windows] } else { vec![nothing, windows] });
-    }
+    machine.add_disk(&[windows(0)]);
+    // The id of a partition is its place on the disk, and these two have to be different.
+    machine.add_disk(&[Partition::new([7; 16]), windows(100 << 20)]);
     let mut running = machine.start();
     running.wait_for("> Alpha");
     running.press("down");
@@ -382,6 +375,27 @@ fn keeps_one_of_two_windows_as_what_starts_by_itself() {
     running.finish();
 }
 
+/// A partition with Windows that is so much larger than an empty one.
+fn windows(size: usize) -> Partition {
+    Partition::new(ESP)
+        .file("EFI/Microsoft/Boot/bootmgfw.efi", architecture().program("probe"))
+        .file("size", vec![1; size])
+}
+
+#[test]
+fn wakes_the_disks_that_the_firmware_left_alone() {
+    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha");
+    let mut machine = Machine::new(architecture(), &[esp]);
+    machine.add_disk(&[windows(0)]);
+    machine.told = 1;
+    let mut running = machine.start();
+    running.wait_for("> Alpha");
+    running.press("w");
+    running.wait_for("> Windows");
+    running.press("ret");
+    assert_eq!(running.finish().started(), ["\\EFI\\Microsoft\\Boot\\bootmgfw.efi"]);
+}
+
 #[test]
 fn shows_the_menu_on_every_screen_and_leaves_them_black() {
     let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha\noptions then:hang");
@@ -404,9 +418,7 @@ fn machine_with_windows(settings: &str) -> Machine {
     let esp =
         entry(esp(settings), "a.conf", "title Alpha").file(&shell, architecture().program("probe"));
     let mut machine = Machine::new(architecture(), &[esp]);
-    let windows = Partition::new(ESP)
-        .file("EFI/Microsoft/Boot/bootmgfw.efi", architecture().program("probe"));
-    machine.add_disk(&[windows]);
+    machine.add_disk(&[windows(0)]);
     machine
 }
 
