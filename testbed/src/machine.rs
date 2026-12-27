@@ -5,6 +5,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
@@ -52,6 +53,9 @@ impl Architecture {
             let path = Path::new(&directory).join(format!("{name}{}.efi", self.name()));
             return fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         }
+        // Tests ask for the same file at once, and Cargo replaces it.
+        static CARGO: Mutex<()> = Mutex::new(());
+        let _one_at_a_time = CARGO.lock();
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let built = Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()))
             .current_dir(workspace)
@@ -75,6 +79,10 @@ pub struct Machine {
     pub arguments: Vec<String>,
     /// Whether anything may be written to the disks.
     pub writable: bool,
+    /// Whether there is a serial port, which the firmware shows its console on as well.
+    pub serial: bool,
+    /// The files with another firmware's code and with its first variables.
+    pub firmware: Option<(PathBuf, PathBuf)>,
 }
 
 impl Machine {
@@ -82,6 +90,11 @@ impl Machine {
     /// own, named after the test that runs.
     pub fn new(architecture: Architecture, partitions: &[Partition]) -> Machine {
         let name = thread::current().name().unwrap_or("main").replace("::", "-");
+        Machine::named(&name, architecture, partitions)
+    }
+
+    /// A machine whose directory has this name, for a thread that has more than one.
+    pub fn named(name: &str, architecture: Architecture, partitions: &[Partition]) -> Machine {
         let directory = std::env::temp_dir().join(format!("surtr-{}-{name}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let mut machine = Machine {
@@ -90,6 +103,8 @@ impl Machine {
             disks: Vec::new(),
             arguments: Vec::new(),
             writable: true,
+            serial: true,
+            firmware: None,
         };
         machine.add_disk(partitions);
         machine
@@ -109,17 +124,22 @@ impl Machine {
             .map(|directory| directory.join(&name))
             .find(|path| path.exists())
             .unwrap_or_else(|| panic!("{name} is not installed"));
-        // The firmware that comes with QEMU.
+        // The firmware that comes with QEMU checks itself, and stops at what a real one may let
+        // pass.
         let firmware = fs::canonicalize(&program).unwrap();
         let firmware = firmware.ancestors().nth(2).unwrap().join("share/qemu");
         let (code, variables, machine) = match self.architecture {
             Architecture::X64 => ("edk2-x86_64-code.fd", "edk2-i386-vars.fd", "q35"),
             Architecture::Aa64 => ("edk2-aarch64-code.fd", "edk2-arm-vars.fd", "virt"),
         };
+        let (code, variables) = match &self.firmware {
+            Some((code, variables)) => (code.clone(), variables.clone()),
+            None => (firmware.join(code), firmware.join(variables)),
+        };
         // It remembers the EFI variables from one start to the next.
         let kept = self.directory.join("variables");
         if !kept.exists() {
-            let empty = fs::read(firmware.join(variables)).unwrap();
+            let empty = fs::read(variables).unwrap();
             fs::write(&kept, empty).unwrap();
         }
         let serial = self.directory.join("serial");
@@ -135,10 +155,9 @@ impl Machine {
         command
             .args(["-accel", accelerator, "-cpu", "max", "-machine", machine, "-m", "512"])
             .args(["-display", "none", "-no-user-config", "-nodefaults", "-qmp", "stdio"])
-            .arg("-serial")
-            .arg(format!("file:{}", serial.display()))
+            .args(["-run-with", "exit-with-parent=on"])
             .arg("-drive")
-            .arg(format!("if=pflash,format=raw,readonly=on,file={}", firmware.join(code).display()))
+            .arg(format!("if=pflash,format=raw,readonly=on,file={}", code.display()))
             .arg("-drive")
             .arg(format!("if=pflash,format=raw,file={}", kept.display()))
             .args(["-device", "qemu-xhci", "-device", "usb-kbd"])
@@ -146,6 +165,9 @@ impl Machine {
                 Architecture::X64 => ["-device", "VGA,xres=1920,yres=1080"],
                 Architecture::Aa64 => ["-device", "virtio-gpu-pci,xres=1920,yres=1080"],
             });
+        if self.serial {
+            command.arg("-serial").arg(format!("file:{}", serial.display()));
+        }
         for (index, path) in self.disks.iter().enumerate() {
             let read_only = if self.writable { "off" } else { "on" };
             command
@@ -259,7 +281,7 @@ impl Running {
                 self.seen += at + text.len();
                 return;
             }
-            let ended = self.child.try_wait().unwrap().is_some();
+            let ended = self.ended();
             if ended || start.elapsed() > PATIENCE {
                 panic!("The machine never said {text:?}. It said:\n{output}");
             }
@@ -267,10 +289,15 @@ impl Running {
         }
     }
 
+    /// Whether the machine has turned itself off.
+    pub fn ended(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_some()
+    }
+
     /// Waits until the machine turns itself off, and gives back what the probes said.
     pub fn finish(mut self) -> Said {
         let start = Instant::now();
-        while self.child.try_wait().unwrap().is_none() {
+        while !self.ended() {
             if start.elapsed() > PATIENCE {
                 panic!("The machine didn't turn itself off. It said:\n{}", self.output());
             }
