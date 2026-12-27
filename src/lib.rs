@@ -31,6 +31,7 @@
 
 extern crate alloc;
 
+pub mod bcd;
 mod blake2b;
 mod choose;
 mod config;
