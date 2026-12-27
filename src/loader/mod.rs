@@ -43,7 +43,8 @@ static MAGIC: [u8; MAGIC_TEXT.len()] = {
 };
 const MAGIC_TEXT: &str = concat!("#### LoaderInfo: surtr ", env!("CARGO_PKG_VERSION"), " ####\0");
 
-/// How long the firmware may take until keys that are held down arrive, in microseconds.
+/// How long after surtr's start the firmware may take to tell which keys are held down, in
+/// microseconds.
 const KEYS_ARRIVE: u64 = 100_000;
 
 #[uefi::entry]
@@ -89,6 +90,8 @@ impl Start {
 }
 
 struct Loader {
+    /// When surtr started.
+    started: u64,
     volumes: Vec<Volume>,
     found: Vec<Found>,
     config: Config,
@@ -126,6 +129,7 @@ impl Loader {
 
         let timeout = variables.timeout.or(config.timeout).unwrap_or(Timeout::Hidden);
         let mut loader = Loader {
+            started,
             volumes,
             found,
             config,
@@ -264,7 +268,7 @@ impl Loader {
             return Some(start);
         }
         let mut keyboard = Keyboard::new();
-        let until = clock::now() + KEYS_ARRIVE;
+        let until = self.started + KEYS_ARRIVE;
         loop {
             if let Some(key) = keyboard.next() {
                 // The letter of a system starts it without the menu.

@@ -30,6 +30,9 @@ use super::{
 
 /// The files of an entry. They can be read bit by bit while the menu is up, so that nobody
 /// waits for the disk once they press Enter.
+///
+/// They are only read, and not loaded as programs. A firmware with a TPM measures what it
+/// loads, and Windows asks for its recovery key if a kernel was measured that didn't start.
 pub struct Files {
     /// The kernel. Other programs are left to the firmware to read.
     program: Option<Reading>,

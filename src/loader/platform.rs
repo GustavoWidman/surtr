@@ -139,7 +139,8 @@ pub fn start_drivers(volume: &mut Volume) {
     let suffix = alloc::format!("{}.efi", super::ARCHITECTURE);
     let mut started = false;
     for directory in ["\\EFI\\surtr\\drivers", "\\EFI\\systemd\\drivers"] {
-        for file in volume.list(directory, &suffix) {
+        let folder = volume.folder(directory, &suffix);
+        for file in folder.iter().flat_map(|folder| &folder.files) {
             let path = alloc::format!("{directory}\\{}", file.name);
             started |= start_driver(volume, &path).is_ok();
         }

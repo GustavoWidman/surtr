@@ -74,7 +74,8 @@ fn titled(id: &str, kind: Kind, title: &str, program: &str, volume: usize) -> Fo
 
 /// Unified kernel images, which need no file beside them.
 fn images(volume: &mut Volume, index: usize, found: &mut Vec<Found>) {
-    for file in volume.list(IMAGES, ".efi") {
+    let Some(folder) = volume.folder(IMAGES, ".efi") else { return };
+    for file in folder.files {
         let path = format!("{IMAGES}\\{}", file.name);
         let Ok(headers) = volume.read_part(&path, 0, uki::HEADERS) else { continue };
         let Some(sections) = uki::sections(&headers) else { continue };
@@ -94,14 +95,23 @@ fn images(volume: &mut Volume, index: usize, found: &mut Vec<Found>) {
 }
 
 fn files(volume: &mut Volume, index: usize, found: &mut Vec<Found>) {
-    for file in volume.list(ENTRIES, ".conf") {
-        let Ok(text) = volume.read_text(&format!("{ENTRIES}\\{}", file.name)) else { continue };
+    let Some(mut folder) = volume.folder(ENTRIES, ".conf") else { return };
+    // Versions of a system often share their kernel.
+    let mut programs: Vec<(String, bool)> = Vec::new();
+    for at in 0..folder.files.len() {
+        let Ok(text) = folder.read_text(at) else { continue };
+        let file = &folder.files[at];
         let Ok(entry) = Entry::parse(&file.name, &text, ARCHITECTURE) else { continue };
+        let known = programs.iter().find(|(path, _)| *path == entry.program);
+        let exists = known.map_or_else(|| volume.has(&entry.program), |&(_, exists)| exists);
+        if known.is_none() {
+            programs.push((entry.program.clone(), exists));
+        }
         // One whose program is gone can't be started, and would only stop the boot.
-        if !volume.has(&entry.program) {
+        if !exists {
             continue;
         }
-        let name = FileName::parse(&file.name, ".conf").filter(|_| can_be_renamed(&file));
+        let name = FileName::parse(&file.name, ".conf").filter(|_| can_be_renamed(file));
         found.push(Found { entry, volume: index, file: name.map(|name| (ENTRIES, name)) });
     }
 }
