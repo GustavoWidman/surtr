@@ -75,9 +75,11 @@ everything that systemd-boot does, from the efi system partition and from an ext
 
 - the entry files in `loader/entries/`, with `linux`, `uki` or `efi`. any efi program works, so this is also how you'd start another bootloader.
 - unified kernel images in `EFI/Linux/`, with their profiles.
-- windows, macos and an efi shell, which it finds by itself. windows may be on another disk, and there may be several. each has the name it gives itself, like windows 11, and the size of its disk if two have the same name. they're in the order of the firmware's own boot list.
+- windows, macos and an efi shell, which it finds by itself. windows may be on another disk, and there may be several. each has the name it gives itself, like windows 11, and the size of its disk if two have the same name.
 
-the order is the one of the [boot loader specification](https://uapi-group.org/specifications/specs/boot_loader_specification/), and `default` and `preferred` in `loader.conf` change what starts by itself. tools go below the systems in small letters: memtest86, the efi shell and netboot.xyz. they only start by themselves if you name them there.
+what starts by itself is at the top of the menu. the systems you started last come next, and those you never started are behind them, in the order of the [boot loader specification](https://uapi-group.org/specifications/specs/boot_loader_specification/) and then of the firmware's own boot list. `default` and `preferred` in `loader.conf` change what starts by itself, and so does `d`. surtr remembers the order in the variable `SurtrRecent`, which it only writes when you start another system than last time.
+
+tools go below the systems in small letters: memtest86, the efi shell and netboot.xyz. they only start by themselves if you name them there.
 
 many firmwares save time by looking for no disk but the one they start from. surtr has them look for the rest before it shows the menu, so windows doesn't come and go between restarts.
 
