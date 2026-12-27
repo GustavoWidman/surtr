@@ -20,7 +20,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Look {
-        Look { background: Color(0x100c0b), sword: true, animation: true }
+        Look { background: Color(0x000000), sword: true, animation: true }
     }
 }
 
