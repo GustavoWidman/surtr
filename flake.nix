@@ -79,23 +79,22 @@
               inherit surtr;
             }
             // surtr.passthru.checks
-            // lib.optionalAttrs isLinux {
-              nixos =
-                let
-                  # insmod needs zlib, which the machine that writes disk images does not have.
-                  # Unneeded once nixos-unstable has nixpkgs commit 252b151d.
-                  fixed = pkgs.extend (
-                    _: prev: {
-                      vmTools = prev.vmTools.override {
-                        kmod = prev.kmod.overrideAttrs (old: {
-                          mesonFlags = old.mesonFlags ++ [ "-Dzlib=disabled" ];
-                        });
-                      };
-                    }
-                  );
-                in
-                fixed.testers.runNixOSTest (import ./nix/test.nix { inherit self; });
-            };
+            // lib.optionalAttrs isLinux (
+              let
+                # insmod needs zlib, which the machine that writes disk images does not have.
+                # Unneeded once nixos-unstable has nixpkgs commit 252b151d.
+                fixed = pkgs.extend (
+                  _: prev: {
+                    vmTools = prev.vmTools.override {
+                      kmod = prev.kmod.overrideAttrs (old: {
+                        mesonFlags = old.mesonFlags ++ [ "-Dzlib=disabled" ];
+                      });
+                    };
+                  }
+                );
+              in
+              lib.mapAttrs (_: fixed.testers.runNixOSTest) (import ./nix/test.nix { inherit self; })
+            );
 
             devshells.default = {
               packages = [

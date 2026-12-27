@@ -71,15 +71,15 @@ jobs:
           - name: nix x86_64-linux
             system: x86_64-linux
             runner: ubuntu-24.04
-            pick: 'removeAttrs checks [ "nixos" ]'
+            pick: 'removeAttrs checks [ "nixos" "nixos-secure-boot" ]'
           - name: nixos
             system: x86_64-linux
             runner: ubuntu-24.04
-            pick: '{ inherit (checks) nixos; }'
+            pick: '{ inherit (checks) nixos nixos-secure-boot; }'
           - name: nix aarch64-linux
             system: aarch64-linux
             runner: ubuntu-24.04-arm
-            pick: 'removeAttrs checks [ "nixos" "boots-x64" "boots-aa64" ]'
+            pick: 'removeAttrs checks [ "nixos" "nixos-secure-boot" "boots-x64" "boots-aa64" ]'
           - name: nix aarch64-darwin
             system: aarch64-darwin
             runner: macos-15
