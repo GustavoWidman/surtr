@@ -7,7 +7,7 @@ use super::canvas::{Canvas, Color};
 /// The outlines are in this many units to the size of the font.
 const UNITS: i32 = 1000;
 /// Positions are in this many parts of a pixel.
-pub(super) const ONE: i32 = 256;
+const ONE: i32 = 256;
 /// The rows that each row of pixels is sampled in. Across, the coverage is exact.
 const SAMPLES: i32 = 16;
 
@@ -15,12 +15,12 @@ const HEAD: usize = 10;
 const CHARACTER: usize = 12;
 const PAIR: usize = 4;
 
-/// The font for text.
-pub static REGULAR: Font = Font(include_bytes!("../../fonts/regular.font"));
 /// The font for names.
-pub static MEDIUM: Font = Font(include_bytes!("../../fonts/medium.font"));
-/// The font for command lines, in which all characters are equally wide.
+pub static NAMES: Font = Font(include_bytes!("../../fonts/names.font"));
+/// The font for everything else, in which all characters are equally wide.
 pub static MONO: Font = Font(include_bytes!("../../fonts/mono.font"));
+/// The characters of pictures in bold.
+pub static MARKS_BOLD: Font = Font(include_bytes!("../../fonts/marks.font"));
 
 /// A font made by `fonts/bake.py`, which describes the format.
 pub struct Font(&'static [u8]);
@@ -41,11 +41,6 @@ impl Font {
 
     fn word(&self, at: usize) -> u32 {
         u32::from_le_bytes([self.0[at], self.0[at + 1], self.0[at + 2], self.0[at + 3]])
-    }
-
-    /// The height of a small x, in pixels at `size`.
-    pub fn x_height(&self, size: i32) -> i32 {
-        self.half(4) * size / UNITS
     }
 
     fn glyph(&self, character: char) -> Glyph {
@@ -153,7 +148,7 @@ type Point = (i32, i32);
 
 /// Closed lines, in parts of a pixel. What they go around is filled.
 #[derive(Default)]
-pub(super) struct Shape {
+struct Shape {
     lines: Vec<(Point, Point)>,
 }
 
@@ -209,12 +204,12 @@ impl Shape {
         }
     }
 
-    pub(super) fn line(&mut self, at: &mut Point, to: Point) {
+    fn line(&mut self, at: &mut Point, to: Point) {
         self.lines.push((*at, to));
         *at = to;
     }
 
-    pub(super) fn curve(&mut self, at: &mut Point, bend: Point, to: Point) {
+    fn curve(&mut self, at: &mut Point, bend: Point, to: Point) {
         let from = *at;
         // How far the curve gets from a straight line decides how many of them it takes.
         let off = (from.0 - 2 * bend.0 + to.0).abs().max((from.1 - 2 * bend.1 + to.1).abs());
@@ -228,7 +223,7 @@ impl Shape {
         }
     }
 
-    pub(super) fn fill(&self, canvas: &mut Canvas, color: Color) {
+    fn fill(&self, canvas: &mut Canvas, color: Color) {
         let points = || self.lines.iter().map(|&(from, _)| from);
         let (Some(left), Some(right)) =
             (points().map(|point| point.0).min(), points().map(|point| point.0).max())
@@ -297,7 +292,7 @@ mod tests {
     /// Every character of every font, at a small and a huge size.
     #[test]
     fn draws_every_character_within_its_canvas() {
-        for font in [&REGULAR, &MEDIUM, &MONO] {
+        for font in [&NAMES, &MONO, &MARKS_BOLD] {
             for index in 0..font.count(6) {
                 let code = font.word(HEAD + index * CHARACTER);
                 let text = alloc::string::String::from(char::from_u32(code).unwrap());
@@ -333,12 +328,12 @@ mod tests {
     #[test]
     fn shortens_what_does_not_fit() {
         let text = "Generation 142";
-        let width = REGULAR.width(text, 20);
-        assert_eq!(REGULAR.fit(text, 20, width), (text, false));
-        let (short, shortened) = REGULAR.fit(text, 20, width - 1);
+        let width = MONO.width(text, 20);
+        assert_eq!(MONO.fit(text, 20, width), (text, false));
+        let (short, shortened) = MONO.fit(text, 20, width - 1);
         assert!(shortened && text.starts_with(short) && short.len() > 5);
-        assert_eq!(REGULAR.fit(text, 20, 0), ("", true));
-        assert!(MEDIUM.width("AV", 100) < MEDIUM.width("A", 100) + MEDIUM.width("V", 100));
-        assert_eq!(REGULAR.width("\u{4e16}", 50), REGULAR.width("\u{fffd}", 50));
+        assert_eq!(MONO.fit(text, 20, 0), ("", true));
+        assert!(NAMES.width("AV", 100) < NAMES.width("A", 100) + NAMES.width("V", 100));
+        assert_eq!(MONO.width("\u{4e16}", 50), MONO.width("\u{fffd}", 50));
     }
 }

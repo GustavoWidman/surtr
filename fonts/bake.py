@@ -63,6 +63,8 @@ TEXT = [
     0x25CF,
     0xFFFD,
 ]
+# What pictures are made of, in `src/draw/marks.rs`.
+MARKS = " .,:;'\"`^~-_=+*!|/\\()[]{}<>?#%xvo"
 UNITS = 1000
 
 
@@ -112,6 +114,7 @@ def outline(font, name):
 
 
 def pairs(font, content, codes):
+    codes = [code for code in codes if code in ASCII]
     scale = UNITS / font["head"].unitsPerEm
     shaper = hb.Font(hb.Face(content))
 
@@ -136,7 +139,7 @@ def bake(font, codes, name):
     characters = font.getBestCmap()
     codes = sorted(code for code in codes if code in characters)
     scale = UNITS / font["head"].unitsPerEm
-    kerning = list(pairs(font, content.getvalue(), ASCII))
+    kerning = list(pairs(font, content.getvalue(), codes))
     metrics = font["hhea"].ascent, font["hhea"].descent, font["OS/2"].sxHeight
     table, outlines = bytearray(), bytearray()
     for code in codes:
@@ -151,12 +154,11 @@ def bake(font, codes, name):
     print(f"{name}: {len(codes)} characters, {len(kerning)} pairs, {len(baked)} bytes")
 
 
-onest = fetch(ONEST)
-for weight, name in (400, "regular"), (560, "medium"):
-    font = TTFont(io.BytesIO(onest))
-    instantiateVariableFont(font, {"wght": weight}, inplace=True, overlap=OverlapMode.REMOVE)
-    bake(font, TEXT, name)
+names = TTFont(io.BytesIO(fetch(ONEST)))
+instantiateVariableFont(names, {"wght": 680}, inplace=True, overlap=OverlapMode.REMOVE)
+bake(names, TEXT, "names")
 
 archive = zipfile.ZipFile(io.BytesIO(fetch(COMMIT_MONO)))
-mono = archive.read("CommitMono-1.143/CommitMono-400-Regular.otf")
-bake(TTFont(io.BytesIO(mono)), ASCII, "mono")
+for weight, codes, name in ((400, TEXT, "mono"), (700, map(ord, MARKS), "marks")):
+    mono = archive.read(f"CommitMono-1.143/CommitMono-{weight}-Regular.otf")
+    bake(TTFont(io.BytesIO(mono)), codes, name)

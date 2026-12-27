@@ -3,27 +3,32 @@
 use alloc::{borrow::Cow, format, string::ToString, vec::Vec};
 use core::ops::Range;
 
-use super::{
-    Canvas, Color, Horizon, MEDIUM, MONO, REGULAR,
-    font::{Font, ONE, Shape},
-    horizon::FULL,
-};
+use super::{Blaze, Canvas, Color, Font, MONO, NAMES};
 use crate::menu::{Panel, Row, View};
 
-const BRIGHT: Color = Color(0xf6efe7);
-const SOFT: Color = Color(0xa89e95);
-const DIM: Color = Color(0x786f68);
-const EMBER: Color = Color(0xff9a52);
+const GROUND: Color = Color(0x100c0b);
+const BRIGHT: Color = Color(0xf7f1ec);
+const SOFT: Color = Color(0xb3a9a3);
+const DIM: Color = Color(0x7f746d);
+const EMBER: Color = Color(0xff9a4d);
+
+/// A part of the screen, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    /// Its left column.
+    pub x: i32,
+    /// Its upper row.
+    pub y: i32,
+    /// Its columns.
+    pub width: i32,
+    /// Its rows.
+    pub height: i32,
+}
 
 /// The menu on a screen of one size.
 pub struct Scene {
-    horizon: Horizon,
-    /// The horizon without the menu in front of it, with its light at the moment.
-    background: Canvas,
     canvas: Canvas,
-    light: i32,
-    /// The rows of the last picture that text was in.
-    text: Range<i32>,
+    blaze: Blaze,
     size: Sizes,
 }
 
@@ -31,10 +36,11 @@ pub struct Scene {
 struct Sizes {
     /// The font of names.
     name: i32,
-    /// The font of everything else.
+    /// The font of everything else, and how wide its characters are.
     text: i32,
-    /// The most that text may be wide.
-    width: i32,
+    cell: i32,
+    /// The columns that text may take.
+    text_columns: Range<i32>,
     /// The rows that the list may take.
     list: Range<i32>,
     /// The baseline of the line at the bottom.
@@ -45,23 +51,23 @@ impl Scene {
     /// A scene for a screen of `width` and `height` pixels.
     pub fn new(width: i32, height: i32) -> Scene {
         // Screens that stand on their short side have no use for text that fits their height.
-        let short = height.min(width * 3 / 4);
-        let unit = (short * 256 / 1080).max(150);
-        let pixels = |length: i32| length * unit / 256;
-        let edge = height * 79 / 100;
-        let horizon = Horizon::new(width, edge, unit);
+        let unit = height.min(width * 3 / 4).max(480);
+        let pixels = |length: i32| length * unit / 1080;
+        let blaze = Blaze::new(width, height, GROUND);
+        let text = pixels(20).max(12);
+        let left = (width / 15).max(text * 2);
+        let foot = height - pixels(88).max(text * 2);
         let size = Sizes {
-            name: pixels(34),
-            text: pixels(21),
-            width: (width * 9 / 10).min(pixels(1100)),
-            list: height / 12..edge - pixels(56),
-            foot: height - pixels(64),
+            name: pixels(44).max(text * 3 / 2),
+            text,
+            cell: MONO.width("0", text).max(1),
+            text_columns: left..blaze.left(),
+            list: height / 12..foot - text * 3,
+            foot,
         };
-        let mut background = Canvas::new(width, height);
-        horizon.draw(&mut background, 0, height, 0);
         let mut canvas = Canvas::new(width, height);
-        canvas.copy(&background, 0..height);
-        Scene { horizon, background, canvas, light: 0, text: 0..0, size }
+        canvas.fill(0..width, 0..height, GROUND);
+        Scene { canvas, blaze, size }
     }
 
     /// The picture.
@@ -69,18 +75,19 @@ impl Scene {
         &self.canvas
     }
 
-    /// Draws `view` with a fire of `light` in 1024 parts. Gives back the rows that changed.
-    pub fn draw(&mut self, view: Option<&View>, light: i32) -> Range<i32> {
-        let height = self.canvas.height();
-        let mut changed = self.text.clone();
-        if light != self.light {
-            self.light = light;
-            let glow = self.horizon.top().max(0)..height;
-            self.horizon.draw(&mut self.background, glow.start, glow.end, light.min(FULL));
-            changed = join(changed, glow);
-        }
-        self.canvas.copy(&self.background, changed.clone());
-        self.canvas.drawn = 0..0;
+    /// Draws the fire as it is after `time` milliseconds, with `heat` of 1024 parts. Gives back
+    /// what changed.
+    pub fn burn(&mut self, time: u32, heat: i32) -> Area {
+        let rows = self.blaze.draw(&mut self.canvas, time, heat);
+        let x = self.blaze.left();
+        Area { x, y: rows.start, width: self.canvas.width() - x, height: rows.len() as i32 }
+    }
+
+    /// Draws the menu, or nothing in its place. Gives back what may have changed.
+    pub fn write(&mut self, view: Option<&View>) -> Area {
+        let columns = 0..self.size.text_columns.end;
+        let rows = self.size.list.start.min(0)..self.canvas.height();
+        self.canvas.fill(columns.clone(), rows.clone(), GROUND);
         if let Some(view) = view {
             match &view.panel {
                 Some(panel) => self.panel(panel),
@@ -88,211 +95,166 @@ impl Scene {
             }
             self.foot(view);
         }
-        self.text = self.canvas.drawn.clone();
-        join(changed, self.text.clone())
+        Area { x: 0, y: rows.start, width: columns.end, height: rows.len() as i32 }
     }
 
-    /// Draws `text` around the middle of the screen.
-    fn centered(&mut self, font: &Font, text: &str, size: i32, y: i32, color: Color) -> Range<i32> {
-        let text = shortened(font, text, size, self.size.width);
-        let x = (self.canvas.width() - font.width(&text, size)) / 2;
-        x..font.draw(&mut self.canvas, &text, size, x, y, color)
-    }
-
-    /// Draws `text` from `x` on.
-    fn line(&mut self, text: &str, size: i32, x: i32, y: i32, color: Color) -> Range<i32> {
-        let text = shortened(&REGULAR, text, size, self.size.width);
-        x..REGULAR.draw(&mut self.canvas, &text, size, x, y, color)
+    /// Draws `text` from the column `x` on, as far as there is room. Gives back where it ends.
+    fn line(&mut self, font: &Font, text: &str, size: i32, x: i32, y: i32, color: Color) -> i32 {
+        let text = shortened(font, text, size, self.size.text_columns.end - x);
+        font.draw(&mut self.canvas, &text, size, x, y, color)
     }
 
     fn list(&mut self, view: &View) {
-        let Sizes { name, text, ref list, .. } = self.size;
-        let list = list.clone();
-        // The height of each row. The versions of one system are only told apart by one line.
+        let Sizes { name, text, ref text_columns, ref list, .. } = self.size;
+        let (left, list) = (text_columns.start, list.clone());
+        // The height of each row. The versions of one system only take a line.
         let versions = view.system.is_some();
         let height = |row: &Row| match row {
-            _ if versions => text * 2,
+            _ if versions => text * 19 / 10,
             Row { tool: true, .. } => text * 5 / 2,
-            Row { detail: None, versions: 1, failed: false, .. } => name * 2,
-            _ => name * 2 + text * 3 / 2,
+            Row { detail: None, versions: 1, failed: false, .. } => name * 7 / 4,
+            _ => name * 7 / 4 + text * 7 / 5,
         };
-        let gap = name * 3 / 4;
-        let mut tops = Vec::with_capacity(view.rows.len() + 1);
-        let mut y = 0;
+        let gap = name * 2 / 3;
+        let mut tops = Vec::with_capacity(view.rows.len());
+        let mut end = 0;
         let mut tools = false;
         for row in &view.rows {
-            if row.tool && !tools && y > 0 {
-                y += gap;
+            if row.tool && !tools && end > 0 {
+                end += gap;
             }
             tools = row.tool;
-            tops.push(y);
-            y += height(row);
+            tops.push(end);
+            end += height(row);
         }
-        let head = if versions { name * 5 / 2 } else { 0 };
+        let head = if versions { name * 9 / 4 } else { 0 };
         let room = list.end - list.start - head;
-        let top = if y <= room {
-            list.start + head + (room - y) * 9 / 20
+        let top = if end <= room {
+            list.start + head + (room - end) / 2
         } else {
             // The selected row stays in the middle, except at both ends of the list.
             let middle = tops[view.selected] + height(&view.rows[view.selected]) / 2;
-            list.start + head - (middle - room / 2).clamp(0, y - room)
+            list.start + head - (middle - room / 2).clamp(0, end - room)
         };
         if let Some(system) = view.system {
-            let y = if y <= room { top - head } else { list.start };
-            self.centered(&MEDIUM, system, name, y + name, BRIGHT);
+            let y = if end <= room { top - head } else { list.start };
+            self.line(&NAMES, system, name, left, y + name, BRIGHT);
         }
-        // The versions of a system are lines of much the same text, which only line up from the left.
-        let widest = |row: &Row| REGULAR.width(row.detail.unwrap_or(row.name), text);
-        let widest = view.rows.iter().map(widest).max().unwrap_or(0).min(self.size.width);
-        let left = versions.then_some((self.canvas.width() - widest) / 2);
         for (index, (row, offset)) in view.rows.iter().zip(tops).enumerate() {
             let y = top + offset;
-            if y < list.start + head - 1 || y + height(row) > list.end + 1 {
-                continue;
+            if y >= list.start + head && y + height(row) <= list.end {
+                self.row(row, y, index == view.selected, versions);
             }
-            self.row(row, y, index == view.selected, left);
         }
     }
 
-    fn row(&mut self, row: &Row, y: i32, selected: bool, version_at: Option<i32>) {
-        let Sizes { name, text, .. } = self.size;
-        let color = if selected { BRIGHT } else { DIM };
-        if version_at.is_some() || row.tool {
-            let base = y + text * 13 / 10;
-            let place = match version_at {
-                Some(x) => self.line(row.detail.unwrap_or(row.name), text, x, base, color),
-                None => self.centered(&REGULAR, row.name, text, base, color),
-            };
+    fn row(&mut self, row: &Row, y: i32, selected: bool, version: bool) {
+        let Sizes { name, text, cell, ref text_columns, .. } = self.size;
+        let left = text_columns.start;
+        let (color, soft) = if selected { (BRIGHT, SOFT) } else { (DIM, DIM) };
+        let small = version || row.tool;
+        let base = y + if small { text * 5 / 4 } else { name };
+        if selected {
+            let size = if small { text } else { name * 3 / 5 };
+            let base = base - if small { 0 } else { name / 20 };
+            MONO.draw(&mut self.canvas, ">", size, left - cell * 2 - size / 4, base, EMBER);
+        }
+        if small {
+            let what = if version { row.detail.unwrap_or(row.name) } else { row.name };
+            let end = self.line(&MONO, what, text, left, base, color);
             if row.failed {
-                REGULAR.draw(&mut self.canvas, "failed", text, place.end + text, base, EMBER);
-            }
-            if selected {
-                self.pointer(place.start - text, base - REGULAR.x_height(text) / 2, text);
+                self.line(&MONO, "failed", text, end + cell * 2, base, EMBER);
             }
             return;
         }
-        let base = y + name * 5 / 4;
-        let place = self.centered(&MEDIUM, row.name, name, base, color);
-        if selected {
-            self.pointer(place.start - name * 4 / 5, base - MEDIUM.x_height(name) / 2, name);
-        }
-        let color = if selected { SOFT } else { DIM };
-        let below = base + text * 8 / 5;
+        self.line(&NAMES, row.name, name, left, base, color);
+        let below = base + text * 9 / 5;
         match (row.failed, row.detail) {
-            (true, _) => drop(self.centered(&REGULAR, "failed to start", text, below, EMBER)),
-            (_, Some(detail)) => drop(self.centered(&REGULAR, detail, text, below, color)),
-            _ => {}
-        }
-    }
-
-    /// A small flame-colored triangle in front of what's selected.
-    fn pointer(&mut self, x: i32, y: i32, size: i32) {
-        let (x, y, half) = (x * ONE, y * ONE, size * ONE / 6);
-        let mut shape = Shape::default();
-        let mut at = (x, y - half);
-        for to in [(x + half * 5 / 3, y), (x, y + half), (x, y - half)] {
-            shape.line(&mut at, to);
-        }
-        shape.fill(&mut self.canvas, EMBER);
+            (true, _) => self.line(&MONO, "failed to start", text, left, below, EMBER),
+            (_, Some(detail)) => self.line(&MONO, detail, text, left, below, soft),
+            _ => 0,
+        };
     }
 
     fn foot(&mut self, view: &View) {
-        let Sizes { text, foot, .. } = self.size;
+        let Sizes { text, cell, ref text_columns, foot, .. } = self.size;
+        let mut x = text_columns.start;
         if let Some(notice) = view.notice {
-            self.centered(&REGULAR, notice, text, foot, SOFT);
+            self.line(&MONO, notice, text, x, foot, SOFT);
         } else if let Some(seconds) = view.starts_in {
-            self.centered(&REGULAR, &format!("starts in {seconds}"), text, foot, SOFT);
+            x = self.line(&MONO, "starts in ", text, x, foot, DIM);
+            self.line(&MONO, &seconds.to_string(), text, x, foot, EMBER);
         } else {
-            let (space, gap) = (text / 2, text * 2);
-            let width = |&(key, what): &(&str, &str)| {
-                MEDIUM.width(key, text) + space + REGULAR.width(what, text)
-            };
-            let all: i32 = view.hints.iter().map(width).sum();
-            let gaps = gap * (view.hints.len() as i32 - 1).max(0);
-            let mut x = (self.canvas.width() - all - gaps) / 2;
             for (key, what) in &view.hints {
-                x = MEDIUM.draw(&mut self.canvas, key, text, x, foot, SOFT) + space;
-                x = REGULAR.draw(&mut self.canvas, what, text, x, foot, DIM) + gap;
+                x = self.line(&MONO, key, text, x, foot, EMBER) + cell;
+                x = self.line(&MONO, what, text, x, foot, DIM) + cell * 3;
             }
         }
     }
 
     fn panel(&mut self, panel: &Panel) {
-        let Sizes { name, text, width, ref list, .. } = self.size;
-        let (top, bottom) = (list.start, list.end);
-        let left = (self.canvas.width() - width) / 2;
+        let Sizes { name, text, cell, ref text_columns, ref list, .. } = self.size;
+        let (left, width) = (text_columns.start, text_columns.end - text_columns.start);
+        let (top, room) = (list.start, list.end - list.start);
+        let head = name * 9 / 4;
+        let step = text * 8 / 5;
+        let most = ((room - head) / step).max(1) as usize;
+        let columns = (width / cell).max(1) as usize;
+        // Where a panel with so many lines below its heading starts.
+        let place = |lines: usize| top + (room - head - lines as i32 * step).max(0) / 2;
         match panel {
             Panel::Editor { name: system, text: line, cursor } => {
-                let cell = MONO.width("0", text).max(1);
-                let columns = (width / cell).max(1) as usize;
-                let characters: Vec<char> = line.chars().collect();
+                // The cursor can be behind the last character, so that's a place as well.
+                let characters: Vec<char> = line.chars().chain([' ']).collect();
                 let cursor = line[..*cursor].chars().count();
                 let starts = line_starts(&characters, columns);
                 let at = starts.partition_point(|&start| start <= cursor) - 1;
-                let step = text * 8 / 5;
-                let room = ((bottom - top - name * 3) / step).max(1) as usize;
-                let first = (at + 1).saturating_sub(room);
-                let rows = first..starts.len().min(first + room);
-                let height = name * 3 + rows.len() as i32 * step;
-                let y = top + (bottom - top - height) * 9 / 20;
-                self.centered(&MEDIUM, system, name, y + name, BRIGHT);
-                for (y, row) in (0..).map(|index| y + name * 3 + index * step).zip(rows) {
+                let first = (at + 1).saturating_sub(most);
+                let rows = first..starts.len().min(first + most);
+                let y = place(rows.len());
+                self.line(&NAMES, system, name, left, y + name, BRIGHT);
+                for (y, row) in (0..).map(|index| y + head + text + index * step).zip(rows) {
                     let end = starts.get(row + 1).copied().unwrap_or(characters.len());
                     let place = |column: usize| left + column as i32 * cell;
-                    for (column, character) in characters[starts[row]..end].iter().enumerate() {
-                        let character = character.encode_utf8(&mut [0; 4]).to_string();
-                        MONO.draw(&mut self.canvas, &character, text, place(column), y, BRIGHT);
-                    }
                     if row == at {
                         let x = place(cursor - starts[row]);
-                        let wide = (text / 9).max(1);
-                        self.canvas.fill(
-                            x - wide / 2..x - wide / 2 + wide,
-                            y - text..y + text / 3,
-                            EMBER,
-                        );
+                        self.canvas.fill(x..x + cell, y - text * 9 / 10..y + text * 2 / 5, EMBER);
+                    }
+                    for (column, character) in characters[starts[row]..end].iter().enumerate() {
+                        let under_cursor = starts[row] + column == cursor;
+                        let color = if under_cursor { GROUND } else { BRIGHT };
+                        let character = character.to_string();
+                        MONO.draw(&mut self.canvas, &character, text, place(column), y, color);
                     }
                 }
             }
             Panel::Confirm { question, typed } => {
-                let y = (top + bottom) / 2 - name;
-                self.centered(&MEDIUM, question, name, y, BRIGHT);
-                self.centered(
-                    &REGULAR,
-                    "Type YES and press enter to go on.",
-                    text,
-                    y + name * 3 / 2,
-                    SOFT,
-                );
-                self.centered(&MONO, typed, name, y + name * 7 / 2, EMBER);
+                let y = place(4);
+                self.line(&NAMES, question, name, left, y + name, BRIGHT);
+                let y = y + head + text;
+                let ask = "type YES and press enter to go on";
+                self.line(&MONO, ask, text, left, y, SOFT);
+                MONO.draw(&mut self.canvas, ">", text, left, y + step * 2, EMBER);
+                self.line(&MONO, typed, text, left + cell * 2, y + step * 2, BRIGHT);
             }
             Panel::Facts { name: heading, facts } => {
-                let step = text * 17 / 10;
-                let names =
-                    facts.iter().map(|(name, _)| MEDIUM.width(name, text)).max().unwrap_or(0);
-                let gap = text * 3 / 2;
-                let room = (width - names - gap).max(text);
+                let names = facts.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0);
+                let indent = names + 3;
                 let mut lines: Vec<(&str, Cow<str>)> = Vec::new();
                 for (name, value) in facts {
                     let mut name = *name;
-                    for line in wrapped(value, text, room) {
+                    for line in wrapped(value, columns.saturating_sub(indent).max(8)) {
                         lines.push((name, line));
                         name = "";
                     }
                 }
-                let widest =
-                    lines.iter().map(|(_, line)| REGULAR.width(line, text)).max().unwrap_or(0);
-                let left = (self.canvas.width() - names - gap - widest) / 2;
-                let fit = (((bottom - top) - name * 5 / 2) / step).max(1) as usize;
-                let lines = &lines[..lines.len().min(fit)];
-                let height = name * 5 / 2 + lines.len() as i32 * step;
-                let y = top + ((bottom - top) - height) * 9 / 20;
-                self.centered(&MEDIUM, heading, name, y + name, BRIGHT);
-                for (index, (name_of, line)) in lines.iter().enumerate() {
-                    let y = y + name * 5 / 2 + index as i32 * step + text;
-                    let x = left + names - MEDIUM.width(name_of, text);
-                    MEDIUM.draw(&mut self.canvas, name_of, text, x, y, SOFT);
-                    REGULAR.draw(&mut self.canvas, line, text, left + names + gap, y, BRIGHT);
+                lines.truncate(most);
+                let y = place(lines.len());
+                self.line(&NAMES, heading, name, left, y + name, BRIGHT);
+                for (index, (of, value)) in (0..).zip(&lines) {
+                    let y = y + head + text + index * step;
+                    self.line(&MONO, of, text, left, y, DIM);
+                    self.line(&MONO, value, text, left + indent as i32 * cell, y, BRIGHT);
                 }
             }
         }
@@ -311,8 +273,7 @@ fn shortened<'a>(font: &Font, text: &'a str, size: i32, width: i32) -> Cow<'a, s
 fn line_starts(text: &[char], columns: usize) -> Vec<usize> {
     let mut starts = alloc::vec![0];
     let mut start = 0;
-    // The cursor may stand behind the last character, so a full line has another one below it.
-    while text.len() - start >= columns {
+    while text.len() - start > columns {
         let line = &text[start..start + columns];
         start += line.iter().rposition(|&character| character == ' ').map_or(columns, |at| at + 1);
         starts.push(start);
@@ -320,31 +281,13 @@ fn line_starts(text: &[char], columns: usize) -> Vec<usize> {
     starts
 }
 
-/// Lines of `text` that are at most `width` pixels wide, broken at spaces where there are any.
-fn wrapped(text: &str, size: i32, width: i32) -> Vec<Cow<'_, str>> {
-    let mut lines = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        if REGULAR.width(rest, size) <= width {
-            lines.push(Cow::Borrowed(rest));
-            break;
-        }
-        let fits = |&(end, _): &(usize, char)| REGULAR.width(&rest[..end], size) <= width;
-        let end = rest.char_indices().skip(1).take_while(fits).last().map_or(1, |(end, _)| end);
-        let end = (end..=rest.len()).find(|&end| rest.is_char_boundary(end)).unwrap_or(rest.len());
-        let end = rest[..end].rfind(' ').filter(|&space| space > 0).unwrap_or(end);
-        lines.push(Cow::Borrowed(rest[..end].trim_end()));
-        rest = rest[end..].trim_start();
-    }
-    lines
-}
-
-fn join(a: Range<i32>, b: Range<i32>) -> Range<i32> {
-    match (a.is_empty(), b.is_empty()) {
-        (true, _) => b,
-        (_, true) => a,
-        _ => a.start.min(b.start)..a.end.max(b.end),
-    }
+/// Lines of `text` that have at most so many characters.
+fn wrapped(text: &str, columns: usize) -> Vec<Cow<'_, str>> {
+    let characters: Vec<char> = text.chars().collect();
+    let starts = line_starts(&characters, columns);
+    let ends = starts.iter().skip(1).copied().chain([characters.len()]);
+    let line = |(&start, end): (&usize, usize)| Cow::Owned(characters[start..end].iter().collect());
+    starts.iter().zip(ends).map(line).collect()
 }
 
 #[cfg(test)]
@@ -359,14 +302,9 @@ mod tests {
     fn breaks_lines_behind_spaces() {
         let characters = |text: &str| text.chars().collect::<Vec<_>>();
         assert_eq!(line_starts(&characters("ab cd efghijk"), 6), [0, 6, 12]);
-        assert_eq!(line_starts(&characters("abcdef"), 6), [0, 6]);
+        assert_eq!(line_starts(&characters("abcdef"), 6), [0]);
         assert_eq!(line_starts(&characters(""), 6), [0]);
-        assert_eq!(wrapped("", 20, 100), [] as [&str; 0]);
-        for width in 0..60 {
-            let lines = wrapped("eins zwei\u{4e16}\u{754c}  drei", 20, width);
-            let text: alloc::string::String = lines.concat().replace(' ', "");
-            assert_eq!(text, "einszwei\u{4e16}\u{754c}drei");
-        }
+        assert_eq!(wrapped("ab cd efghijk", 5), ["ab ", "cd ", "efghi", "jk"]);
     }
 
     /// Every state of the menu, on screens of every shape.
@@ -389,15 +327,18 @@ mod tests {
             steps.extend(['i', 'x', '?', 'x', 'e'].map(Key::Char));
             steps.extend([Key::Home, Key::Char('x'), Key::Escape, Key::Left]);
             for (light, key) in (0..).step_by(100).zip(steps) {
-                let changed = scene.draw(Some(&menu.view()), light);
-                assert!(changed.start >= 0 && changed.end <= height && !changed.is_empty());
+                for area in [scene.burn(light as u32 * 7, light), scene.write(Some(&menu.view()))] {
+                    assert!(area.x >= 0 && area.x + area.width <= width);
+                    assert!(area.y >= 0 && area.y + area.height <= height);
+                }
                 menu.press(key);
             }
-            let changed = scene.draw(None, FULL);
-            assert_eq!(changed.end, height);
-            assert_eq!(scene.draw(None, FULL), 0..0);
+            scene.write(None);
+            let left = scene.size.text_columns.start;
+            let ground = |y| scene.canvas.pixels()[(y * width + left) as usize] == GROUND.0;
+            assert!((0..height * 3 / 4).all(ground), "nothing is left of the menu");
         }
         let mut scene = Scene::new(800, 600);
-        scene.draw(Some(&Menu::new(&[], 0, settings).view()), 0);
+        scene.write(Some(&Menu::new(&[], 0, settings).view()));
     }
 }
