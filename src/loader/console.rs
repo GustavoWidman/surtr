@@ -19,6 +19,7 @@ use uefi::{
     },
     system, table,
 };
+use uefi_raw::protocol::console::GraphicsOutputProtocol;
 
 use super::disk::protocol;
 
@@ -107,42 +108,53 @@ fn translated(typed: Typed, control: bool) -> Option<Key> {
     })
 }
 
-/// A screen that can be drawn on.
+/// What draws on a screen.
+type Graphics = ScopedProtocol<GraphicsOutput>;
+
+/// All screens of one size, which show the same.
 pub struct Screen {
-    graphics: ScopedProtocol<GraphicsOutput>,
+    outputs: Vec<Graphics>,
     scene: Scene,
 }
 
 impl Screen {
-    pub fn new(mode: ConsoleMode, look: &Look) -> Option<Screen> {
-        // The console's own one draws on all screens at once.
-        let mut graphics = console_out()
-            .and_then(|handle| protocol::<GraphicsOutput>(handle).ok())
-            .or_else(|| protocol(boot::get_handle_for_protocol::<GraphicsOutput>().ok()?).ok())?;
-        let size = |(width, height): (usize, usize)| width * height;
-        let largest = graphics.modes().max_by_key(|mode| size(mode.info().resolution()));
-        if let Some(largest) = largest.filter(|_| mode == ConsoleMode::Max)
-            && size(largest.info().resolution()) > size(graphics.current_mode_info().resolution())
-        {
-            // The screen that is there will do otherwise.
-            let _ = graphics.set_mode(&largest);
+    /// Every screen of the machine, with an empty menu on it.
+    pub fn all(mode: ConsoleMode, look: &Look) -> Vec<Screen> {
+        let mut screens: Vec<Screen> = Vec::new();
+        for mut output in outputs() {
+            if mode == ConsoleMode::Max {
+                enlarge(&mut output);
+            }
+            let (width, height) = output.current_mode_info().resolution();
+            let size = (width as i32, height as i32);
+            match screens.iter_mut().find(|screen| screen.size() == size) {
+                Some(screen) => screen.outputs.push(output),
+                None => screens.push(Screen {
+                    outputs: Vec::from([output]),
+                    scene: Scene::new(size.0, size.1, look),
+                }),
+            }
         }
-        let (width, height) = graphics.current_mode_info().resolution();
-        if width == 0 || height == 0 {
-            return None;
+        if !screens.is_empty() {
+            system::with_stdout(|console| {
+                let _ = console.enable_cursor(false);
+            });
         }
-        system::with_stdout(|console| {
-            let _ = console.enable_cursor(false);
-        });
-        let scene = Scene::new(width as i32, height as i32, look);
-        let mut screen = Screen { graphics, scene };
-        screen.show(Area { x: 0, y: 0, width: width as i32, height: height as i32 });
-        Some(screen)
+        for screen in &mut screens {
+            let (width, height) = screen.size();
+            screen.show(Area { x: 0, y: 0, width, height });
+        }
+        screens
     }
 
-    /// Draws the menu, or takes it away.
-    pub fn write(&mut self, view: Option<&View>) {
-        let area = self.scene.write(view);
+    fn size(&self) -> (i32, i32) {
+        let canvas = self.scene.canvas();
+        (canvas.width(), canvas.height())
+    }
+
+    /// Draws the menu.
+    pub fn write(&mut self, view: &View) {
+        let area = self.scene.write(Some(view));
         self.show(area);
     }
 
@@ -163,13 +175,54 @@ impl Screen {
             core::slice::from_raw_parts(pixels.as_ptr().cast::<BltPixel>(), pixels.len())
         };
         let corner = (area.x as usize, area.y as usize);
-        // A picture that doesn't get to the screen is no reason not to boot.
-        let _ = self.graphics.blt(BltOp::BufferToVideo {
-            buffer,
-            src: BltRegion::SubRectangle { coords: corner, px_stride: canvas.width() as usize },
-            dest: corner,
-            dims: (area.width as usize, area.height as usize),
-        });
+        for output in &mut self.outputs {
+            // A picture that doesn't get to the screen is no reason not to boot.
+            let _ = output.blt(BltOp::BufferToVideo {
+                buffer,
+                src: BltRegion::SubRectangle { coords: corner, px_stride: canvas.width() as usize },
+                dest: corner,
+                dims: (area.width as usize, area.height as usize),
+            });
+        }
+    }
+}
+
+/// What draws on each screen. Graphics cards have one each. The firmware's console can have one
+/// more, which has no device: it draws on some of the others, or on all of them, in a size that
+/// they share. It's only for firmware that has nothing else.
+fn outputs() -> Vec<Graphics> {
+    let handles = boot::find_handles::<GraphicsOutput>().unwrap_or_default();
+    let (cards, others): (Vec<_>, Vec<_>) =
+        handles.into_iter().partition(|&handle| protocol::<DevicePath>(handle).is_ok());
+    let usable = |handles: Vec<Handle>| -> Vec<Graphics> {
+        let outputs = handles.into_iter().filter_map(|handle| protocol(handle).ok());
+        outputs.filter(has_screen).collect()
+    };
+    let outputs = usable(cards);
+    if outputs.is_empty() { usable(others) } else { outputs }
+}
+
+/// Whether a screen is connected. A card without one may have no modes, one of no size, or
+/// nothing at all where the modes should be.
+fn has_screen(output: &Graphics) -> bool {
+    let output: *const GraphicsOutput = &raw const **output;
+    // SAFETY: The wrapper is the protocol and nothing else. The firmware keeps what it points to
+    // where it is, if it points to anything.
+    let info = unsafe {
+        let mode = (*output.cast::<GraphicsOutputProtocol>()).mode.as_ref();
+        mode.filter(|mode| mode.max_mode > 0).and_then(|mode| mode.info.as_ref())
+    };
+    info.is_some_and(|info| info.horizontal_resolution > 0 && info.vertical_resolution > 0)
+}
+
+/// Puts a screen into its largest mode, unless it's in one of that size.
+fn enlarge(output: &mut Graphics) {
+    let size = |(width, height): (usize, usize)| width * height;
+    let now = size(output.current_mode_info().resolution());
+    let largest = output.modes().max_by_key(|mode| size(mode.info().resolution()));
+    if let Some(largest) = largest.filter(|mode| size(mode.info().resolution()) > now) {
+        // The mode that is there will do otherwise.
+        let _ = output.set_mode(&largest);
     }
 }
 

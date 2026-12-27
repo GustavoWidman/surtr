@@ -119,8 +119,8 @@ fn start(contender: &Contender) -> f64 {
     let mut running = contender.machine.start();
     while !running.ended() {
         if began.elapsed() > Duration::from_secs(60) {
-            let picture = env::temp_dir().join("surtr-bench.ppm");
-            fs::write(&picture, running.screenshot()).unwrap();
+            let picture = env::temp_dir().join("surtr-bench.png");
+            running.screenshot().save(&picture);
             let said = fs::read_to_string(&contender.said).unwrap();
             panic!("{} hangs, see {}. It said:\n{said}", contender.name, picture.display());
         }

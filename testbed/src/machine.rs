@@ -287,11 +287,20 @@ impl Running {
         }
     }
 
-    /// What the screen shows, as a PPM file.
-    pub fn screenshot(&mut self) -> Vec<u8> {
+    /// What the screen shows.
+    pub fn screenshot(&mut self) -> Picture {
+        self.screendump("")
+    }
+
+    /// What the screen of the graphics card with this id shows.
+    pub fn screenshot_of(&mut self, card: &str) -> Picture {
+        self.screendump(&format!(",\"device\":\"{card}\""))
+    }
+
+    fn screendump(&mut self, which: &str) -> Picture {
         let path = self.directory.join("screen.ppm");
-        self.ask("screendump", &format!("{{\"filename\":\"{}\"}}", path.display()));
-        fs::read(path).unwrap()
+        self.ask("screendump", &format!("{{\"filename\":\"{}\"{which}}}", path.display()));
+        Picture::parse(&fs::read(path).unwrap())
     }
 
     /// Everything that was written to the serial port.
@@ -368,6 +377,35 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// What a screen shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// Three bytes for each pixel.
+    pub pixels: Vec<u8>,
+}
+
+impl Picture {
+    /// Reads a PPM file: the kind, the size and the brightest value in front of the pixels.
+    fn parse(file: &[u8]) -> Picture {
+        let mut words = file.splitn(5, |byte| byte.is_ascii_whitespace());
+        let mut word = || std::str::from_utf8(words.next().unwrap()).unwrap();
+        assert_eq!(word(), "P6");
+        let (width, height) = (word().parse().unwrap(), word().parse().unwrap());
+        assert_eq!(word(), "255");
+        Picture { width, height, pixels: words.next().unwrap().to_vec() }
+    }
+
+    /// Writes it as a PNG file.
+    pub fn save(&self, path: &Path) {
+        let file = File::create(path).unwrap();
+        let mut encoder = png::Encoder::new(file, self.width, self.height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.write_header().unwrap().write_image_data(&self.pixels).unwrap();
     }
 }
 
