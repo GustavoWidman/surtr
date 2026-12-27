@@ -6,7 +6,7 @@ use alloc::{
     vec::Vec,
 };
 
-use surtr::{Blake2b, Config, Entry, FileName, Kind, order, uki};
+use surtr::{Blake2b, Config, Entry, FileName, Kind, bcd, order, uki};
 use uefi::{boot, proto::media::fs::SimpleFileSystem, system};
 
 use super::{
@@ -36,6 +36,7 @@ impl AsRef<Entry> for Found {
 const IMAGES: &str = "\\EFI\\Linux";
 const ENTRIES: &str = "\\loader\\entries";
 const WINDOWS: &str = "\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
+const WINDOWS_ENTRIES: &str = "\\EFI\\Microsoft\\Boot\\BCD";
 const MAC_OS: &str = "\\System\\Library\\CoreServices\\boot.efi";
 
 /// The entries on the first volume, which surtr was started from, and on the second, which
@@ -135,7 +136,7 @@ fn can_be_renamed(file: &super::disk::Listed) -> bool {
 /// What other systems and the firmware put at places that are known.
 fn automatic(volume: &mut Volume, own: &str, found: &mut Vec<Found>) {
     if volume.has(WINDOWS) {
-        found.push(titled("auto-windows", Kind::Windows, "Windows", WINDOWS, 0));
+        found.push(titled("auto-windows", Kind::Windows, &windows(volume), WINDOWS, 0));
     }
     let shell = format!("\\shell{ARCHITECTURE}.efi");
     if volume.has(&shell) {
@@ -149,6 +150,12 @@ fn automatic(volume: &mut Volume, own: &str, found: &mut Vec<Found>) {
         let title = "Fallback loader";
         found.push(titled("auto-efi-default", Kind::Fallback, title, &fallback, 0));
     }
+}
+
+/// What the Windows on a partition calls itself.
+fn windows(volume: &mut Volume) -> String {
+    let title = volume.read(WINDOWS_ENTRIES).ok().and_then(|entries| bcd::title(&entries));
+    title.unwrap_or_else(|| "Windows".to_string())
 }
 
 /// Whether a program is surtr or systemd-boot, which would show the same menu once more.
@@ -170,41 +177,53 @@ fn is_loader_of_same_entries(volume: &mut Volume, path: &str) -> bool {
 /// tools. This takes longer, so it's for when someone looks at the menu or asks for one of them.
 pub fn elsewhere(volumes: &mut Vec<Volume>, found: &mut Vec<Found>) {
     let apple = system::firmware_vendor().to_string().starts_with("Apple");
-    let systems = [
-        (true, "auto-windows", Kind::Windows, "Windows", WINDOWS),
-        (apple, "auto-osx", Kind::MacOs, "macOS", MAC_OS),
-    ];
-    for handle in boot::find_handles::<SimpleFileSystem>().unwrap_or_default() {
-        if volumes.iter().any(|volume| volume.handle == handle) || !is_partition(handle) {
-            continue;
-        }
-        let Ok(mut volume) = Volume::open(handle) else { continue };
+    let systems =
+        [(true, "auto-windows", Kind::Windows, WINDOWS), (apple, "auto-osx", Kind::MacOs, MAC_OS)];
+    let mut handles = boot::find_handles::<SimpleFileSystem>().unwrap_or_default();
+    handles.retain(|&handle| {
+        !volumes.iter().any(|volume| volume.handle == handle) && is_partition(handle)
+    });
+    let others = handles.into_iter().filter_map(|handle| Volume::open(handle).ok());
+    let mut others: Vec<_> = others.map(|volume| (volume.partition(), volume)).collect();
+    // The firmware may find the disks in another order next time. The ids have to stay, since one
+    // of them can be what starts by itself.
+    others.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (_, mut volume) in others {
         let mut any = false;
-        for (_, id, kind, title, path) in systems.iter().filter(|system| system.0) {
+        for (_, id, kind, path) in systems.iter().filter(|system| system.0) {
             if !volume.has(path) {
                 continue;
             }
             any = true;
+            let title = match kind {
+                Kind::Windows => windows(&mut volume),
+                _ => "macOS".to_string(),
+            };
             let before = found.iter().filter(|found| found.entry.kind == *kind).count();
             let id = if before == 0 { id.to_string() } else { format!("{id}-{}", before + 1) };
             let tools = found.iter().position(|found| !found.entry.kind.is_system());
             let at = tools.unwrap_or(found.len());
-            found.insert(at, titled(&id, *kind, title, path, volumes.len()));
+            found.insert(at, titled(&id, *kind, &title, path, volumes.len()));
         }
         if any {
             volumes.push(volume);
         }
     }
-    // Two of a name are told apart by the disk that they are on.
-    for (_, _, kind, title, _) in systems {
-        let same = || found.iter().filter(|found| found.entry.kind == kind);
-        if same().count() < 2 {
-            continue;
-        }
-        for one in found.iter_mut().filter(|found| found.entry.kind == kind) {
-            if let Some(size) = volumes[one.volume].disk_size() {
-                one.entry.title = Some(format!("{title} ({} disk)", surtr::size(size)));
-            }
+    name_disks(volumes, found);
+}
+
+/// Tells systems with the same title apart by the disk that they are on.
+fn name_disks(volumes: &[Volume], found: &mut [Found]) {
+    let titles: Vec<_> =
+        found.iter().map(|found| (found.entry.kind, found.entry.title.clone())).collect();
+    for (one, title) in found.iter_mut().zip(&titles) {
+        let has_others = titles.iter().filter(|other| *other == title).count() > 1;
+        if matches!(one.entry.kind, Kind::Windows | Kind::MacOs)
+            && has_others
+            && let Some(title) = &title.1
+            && let Some(size) = volumes[one.volume].disk_size()
+        {
+            one.entry.title = Some(format!("{title} ({} disk)", surtr::size(size)));
         }
     }
 }
