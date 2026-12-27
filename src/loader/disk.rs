@@ -161,6 +161,22 @@ fn read_exact(file: &mut RegularFile, buffer: &mut [u8]) -> uefi::Result {
     Ok(())
 }
 
+/// A file that can be written.
+pub struct Writable {
+    file: RegularFile,
+    /// What was in it when it was opened.
+    pub bytes: Vec<u8>,
+}
+
+impl Writable {
+    /// Replaces the start of it, and waits until that is on the disk.
+    pub fn overwrite(&mut self, bytes: &[u8]) -> uefi::Result {
+        self.file.set_position(0)?;
+        self.file.write(bytes).map_err(|error| error.status())?;
+        self.file.flush()
+    }
+}
+
 /// A file system.
 pub struct Volume {
     /// The partition.
@@ -172,6 +188,35 @@ pub struct Volume {
 pub struct Listed {
     pub name: String,
     pub attributes: FileAttribute,
+    size: usize,
+}
+
+/// A directory, which stays open so that the firmware finds it once and not for every file.
+pub struct Folder {
+    directory: Directory,
+    pub files: Vec<Listed>,
+}
+
+impl Folder {
+    /// The text of a small file.
+    pub fn read_text(&mut self, index: usize) -> uefi::Result<String> {
+        let Listed { name, size, .. } = &self.files[index];
+        if *size > SMALL {
+            return Err(Status::BAD_BUFFER_SIZE.into());
+        }
+        let mut bytes = alloc::vec![0; *size];
+        read_exact(&mut open(&mut self.directory, name, FileMode::Read)?, &mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// The most that is read of a file with settings.
+const SMALL: usize = 16 << 20;
+
+fn open(directory: &mut Directory, path: &str, mode: FileMode) -> uefi::Result<RegularFile> {
+    let path = CString16::try_from(path).map_err(|_| Status::INVALID_PARAMETER)?;
+    let file = directory.open(&path, mode, FileAttribute::empty())?;
+    file.into_regular_file().ok_or(Status::NOT_FOUND.into())
 }
 
 impl Volume {
@@ -181,9 +226,7 @@ impl Volume {
     }
 
     fn open_file(&mut self, path: &str, mode: FileMode) -> uefi::Result<RegularFile> {
-        let path = CString16::try_from(path).map_err(|_| Status::INVALID_PARAMETER)?;
-        let file = self.root.open(&path, mode, FileAttribute::empty())?;
-        file.into_regular_file().ok_or(Status::NOT_FOUND.into())
+        open(&mut self.root, path, mode)
     }
 
     /// Whether there is a file at `path`.
@@ -202,7 +245,6 @@ impl Volume {
 
     /// The bytes of a small file.
     pub fn read(&mut self, path: &str) -> uefi::Result<Vec<u8>> {
-        const SMALL: usize = 16 << 20;
         let mut reading = self.reading(path)?;
         if reading.size > SMALL {
             return Err(Status::BAD_BUFFER_SIZE.into());
@@ -227,23 +269,29 @@ impl Volume {
         Ok(bytes)
     }
 
-    /// The files in a directory whose names end in `suffix`. None if there's no such directory.
-    pub fn list(&mut self, path: &str, suffix: &str) -> Vec<Listed> {
-        let mut listed = Vec::new();
-        let Ok(path) = CString16::try_from(path) else { return listed };
-        let opened = self.root.open(&path, FileMode::Read, FileAttribute::empty());
-        let Some(mut directory) = opened.ok().and_then(|file| file.into_directory()) else {
-            return listed;
+    /// The files in a directory whose names end in `suffix`. `None` if there's no such directory.
+    pub fn folder(&mut self, path: &str, suffix: &str) -> Option<Folder> {
+        let path = CString16::try_from(path).ok()?;
+        let file = self.root.open(&path, FileMode::Read, FileAttribute::empty()).ok()?;
+        let mut directory = file.into_directory()?;
+        let mut files = Vec::new();
+        // The longest name takes 512 bytes, after 80 for the rest. Asking for the size first
+        // would have the firmware look at each file twice.
+        let mut storage = [0u64; 128];
+        // SAFETY: Any byte of the words may be written, and they aren't used otherwise.
+        let storage = unsafe {
+            slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), size_of_val(&storage))
         };
-        while let Ok(Some(info)) = directory.read_entry_boxed() {
+        while let Ok(Some(info)) = directory.read_entry(storage) {
             let name = info.file_name().to_string();
             let start = name.len().saturating_sub(suffix.len());
             let ends = name.get(start..).is_some_and(|end| end.eq_ignore_ascii_case(suffix));
             if ends && !info.is_directory() {
-                listed.push(Listed { name, attributes: info.attribute() });
+                let size = info.file_size() as usize;
+                files.push(Listed { name, attributes: info.attribute(), size });
             }
         }
-        listed
+        Some(Folder { directory, files })
     }
 
     /// Gives a file another name in the same directory, and waits until that is on the disk.
@@ -273,17 +321,13 @@ impl Volume {
         file.flush()
     }
 
-    /// Replaces the bytes of a file that is there already.
-    pub fn overwrite(&mut self, path: &str, bytes: &[u8]) -> uefi::Result {
+    /// A small file that is there already and can be written, with what's in it.
+    pub fn writable(&mut self, path: &str) -> uefi::Result<Writable> {
         let mut file = self.open_file(path, FileMode::ReadWrite)?;
-        file.write(bytes).map_err(|error| error.status())?;
-        file.flush()
-    }
-
-    /// Whether the file system says that it can't be written.
-    pub fn is_read_only(&mut self) -> bool {
-        use uefi::proto::media::file::FileSystemInfo;
-        self.root.get_boxed_info::<FileSystemInfo>().is_ok_and(|info| info.read_only())
+        let mut bytes = alloc::vec![0; 4096];
+        let read = file.read(&mut bytes)?;
+        bytes.truncate(read);
+        Ok(Writable { file, bytes })
     }
 
     /// The path of a file for the firmware.

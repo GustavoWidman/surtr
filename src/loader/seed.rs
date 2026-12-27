@@ -5,10 +5,8 @@
 //! half replaces the file, the other goes to the kernel. The file is replaced first, so no two
 //! boots get the same.
 
-use alloc::vec::Vec;
-
 use surtr::Sha256;
-use uefi::{Guid, boot, boot::MemoryType, cstr16, guid, proto::rng::Rng, runtime};
+use uefi::{Guid, boot, boot::MemoryType, cstr16, guid, proto::rng::Rng};
 
 use super::{
     clock,
@@ -42,17 +40,14 @@ pub fn install(volume: &mut Volume) {
     let hardware = random_from_firmware();
     mix(hardware.as_ref().map_or(&[], |bytes| bytes.as_slice()));
     mix(&variables::get_bytes(cstr16!("LoaderSystemToken")).unwrap_or_default());
-    // On a disk that can't be written the seed would be the same each time.
-    let file =
-        if volume.is_read_only() { Vec::new() } else { volume.read(FILE).unwrap_or_default() };
-    mix(&file);
+    // One that can't be written would make the same seed each time.
+    let mut file = volume.writable(FILE).ok();
+    mix(file.as_ref().map_or(&[], |file| file.bytes.as_slice()));
     mix(&boot::get_next_monotonic_count().unwrap_or(0).to_le_bytes());
     mix(&clock::now().to_le_bytes());
-    if let Ok(time) = runtime::get_time() {
-        mix(alloc::format!("{time}").as_bytes());
-    }
 
-    if file.len() < SIZE && hardware.is_none() && before.is_none() {
+    let has_seed = file.as_ref().is_some_and(|file| file.bytes.len() >= SIZE);
+    if !has_seed && hardware.is_none() && before.is_none() {
         return;
     }
     let key = hash.finish();
@@ -62,7 +57,8 @@ pub fn install(volume: &mut Volume) {
         hash.update(&[which]);
         hash.finish()
     };
-    if !file.is_empty() && volume.overwrite(FILE, &half(0)).is_err() && hardware.is_none() {
+    let kept = file.as_mut().is_none_or(|file| file.overwrite(&half(0)).is_ok());
+    if !kept && hardware.is_none() {
         return;
     }
     // Linux gives the table back to the pool once it has mixed in more, so it must be from there.
