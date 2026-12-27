@@ -20,45 +20,76 @@
       devshell,
       ...
     }:
-    flake-parts.lib.mkFlake { inherit inputs; } {
-      systems = [
-        "aarch64-darwin"
-        "aarch64-linux"
-        "x86_64-linux"
-      ];
-      imports = [
-        devshell.flakeModule
-      ];
+    flake-parts.lib.mkFlake { inherit inputs; } (
+      { self, flake-parts-lib, ... }: {
+        systems = [
+          "aarch64-darwin"
+          "aarch64-linux"
+          "x86_64-linux"
+        ];
+        imports = [
+          devshell.flakeModule
+        ];
 
-      perSystem =
-        {
-          pkgs,
-          inputs',
-          ...
-        }:
-        let
-          fenix = inputs'.fenix.packages;
-          toolchain = fenix.combine [
-            fenix.stable.cargo
-            fenix.stable.clippy
-            fenix.stable.rustc
-            fenix.stable.rustfmt
-            fenix.stable.rust-src
-            fenix.stable.rust-analyzer
-            fenix.targets.x86_64-unknown-uefi.stable.rust-std
-            fenix.targets.aarch64-unknown-uefi.stable.rust-std
-          ];
-        in
-        {
-          devshells.default = {
-            packages = [
-              toolchain
-              pkgs.qemu
-              pkgs.mtools
-              pkgs.dosfstools
+        flake.nixosModules.default = flake-parts-lib.importApply ./nix/modules/nixos.nix { inherit self; };
+
+        perSystem =
+          {
+            pkgs,
+            lib,
+            inputs',
+            ...
+          }:
+          let
+            fenix = inputs'.fenix.packages;
+            toolchain = fenix.combine [
+              fenix.stable.cargo
+              fenix.stable.clippy
+              fenix.stable.rustc
+              fenix.stable.rustfmt
+              fenix.stable.rust-src
+              fenix.stable.rust-analyzer
+              fenix.targets.x86_64-unknown-uefi.stable.rust-std
+              fenix.targets.aarch64-unknown-uefi.stable.rust-std
             ];
-            motd = "";
+            craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
+            # raising rust-version in Cargo.toml needs the new channel's hash here
+            msrv =
+              (fenix.toolchainOf {
+                channel = "${(lib.importTOML ./Cargo.toml).package.rust-version}.0";
+                sha256 = "sha256-gh/xTkxKHL4eiRXzWv8KP7vfjSk61Iq48x47BEDFgfk=";
+              }).minimalToolchain;
+            surtr = pkgs.callPackage ./nix/package.nix {
+              inherit craneLib;
+              craneLibMsrv = craneLib.overrideToolchain msrv;
+            };
+            inherit (pkgs.stdenv.hostPlatform) isLinux;
+          in
+          {
+            packages = {
+              inherit surtr;
+              default = surtr;
+            }
+            // lib.optionalAttrs isLinux {
+              surtr-install = pkgs.callPackage ./nix/install.nix { inherit surtr; };
+            };
+
+            checks = {
+              inherit surtr;
+            }
+            // surtr.passthru.checks
+            // lib.optionalAttrs isLinux {
+              nixos = pkgs.testers.runNixOSTest (import ./nix/test.nix { inherit self; });
+            };
+
+            devshells.default = {
+              packages = [
+                toolchain
+                pkgs.qemu
+              ];
+              motd = "";
+            };
           };
-        };
-    };
+      }
+    );
 }
