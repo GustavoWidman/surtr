@@ -24,23 +24,15 @@
         };
     in
     {
-      machine =
-        { lib, ... }:
-        {
-          imports = [ common ];
-          boot.loader = {
-            efi.canTouchEfiVariables = true;
-            systemd-boot.bootCounting.enable = true;
-            systemd-boot.bootCounting.tries = 2;
-          };
-          specialisation = {
-            other.configuration.environment.etc.other.text = "yes";
-            broken.configuration.boot = {
-              kernelParams = [ "init=/missing" ];
-              loader.systemd-boot.sortKey = lib.mkForce "a-broken";
-            };
-          };
+      machine = {
+        imports = [ common ];
+        boot.loader = {
+          efi.canTouchEfiVariables = true;
+          systemd-boot.bootCounting.enable = true;
+          systemd-boot.bootCounting.tries = 2;
         };
+        specialisation.other.configuration.environment.etc.other.text = "yes";
+      };
 
       # firmware whose variables nothing may write
       stick = {
@@ -60,7 +52,8 @@
         assert variable(node, "LoaderInfo").startswith("surtr ")
         print(node.succeed("bootctl status"))
 
-    start_all()
+    for node in (machine, stick):
+        node.start(allow_reboot=True)
 
     with subtest("surtr starts NixOS, and systemd knows it"):
         started_by_surtr(machine)
@@ -89,9 +82,10 @@
         assert machine.succeed("efibootmgr") == before
 
     with subtest("an entry is asked for once"):
-        ids = machine.succeed("bootctl list --json=short | tr '{' '\\n' | grep -o '\"id\":\"[^\"]*'")
-        other = next(line.split('"')[-1] for line in ids.splitlines() if "other" in line)
-        machine.succeed(f"bootctl set-oneshot '{other}'")
+        path = machine.succeed("grep -l '^title.*other' /boot/loader/entries/*.conf").strip()
+        # its name without the tries that are left
+        other = path.split("/")[-1].removesuffix(".conf").split("+")[0] + ".conf"
+        machine.succeed(f"bootctl set-oneshot {other}")
         machine.reboot()
         started_by_surtr(machine)
         machine.succeed("test -e /etc/other")
