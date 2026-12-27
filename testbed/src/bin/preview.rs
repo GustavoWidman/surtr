@@ -20,7 +20,7 @@ fn main() {
     let entries = entries();
     let settings =
         Settings { timeout: Timeout::Seconds(5), editor: true, firmware: true, preferred: None };
-    let pictures: [(&str, u32, &[Key], &str); 14] = [
+    let pictures: [(&str, u32, &[Key], &str); 16] = [
         ("start", 0, &[], ""),
         ("wait", 3000, &[], ""),
         ("last", 4999, &[], ""),
@@ -34,6 +34,8 @@ fn main() {
         ("plain-versions", 0, &[Key::Right, Key::Down, Key::Down], "sword no"),
         ("plain-editor", 0, &[Key::Char('e'), Key::Left, Key::Left], "sword no"),
         ("epitaph", 0, &[Key::Down], ""),
+        ("black", 0, &[Key::Down], "background #000000"),
+        ("black-plain", 0, &[Key::Down], "background #000000\nsword no"),
         ("light", 1000, &[], "background #ffffff"),
     ];
     for (name, wait, keys, look) in pictures {

@@ -163,17 +163,21 @@ impl Scene {
     }
 
     fn list(&mut self, view: &View) {
-        let Sizes { name, text, ref list, .. } = self.size;
+        let Sizes { name, text, centered, ref list, .. } = self.size;
         let list = list.clone();
         // The height of each row. The versions of one system only take a line.
         let versions = view.system.is_some();
-        let height = |row: &Row| match row {
-            _ if versions => text * 19 / 10,
-            Row { tool: true, .. } => text * 5 / 2,
-            Row { label: Label { detail: None, .. }, versions: 1, failed: false, .. } => {
-                name * 7 / 4
+        let height = |row: &Row| {
+            let Label { kernel, detail, .. } = row.label;
+            match row {
+                _ if versions => text * 19 / 10,
+                Row { tool: true, .. } => text * 5 / 2,
+                _ => {
+                    let has_detail = detail.is_some() || row.failed;
+                    let lines = i32::from(has_detail) + i32::from(centered && kernel.is_some());
+                    name * 7 / 4 + lines * text * 7 / 5
+                }
             }
-            _ => name * 7 / 4 + text * 7 / 5,
         };
         let gap = name * 2 / 3;
         let mut tops = Vec::with_capacity(view.rows.len());
@@ -208,18 +212,16 @@ impl Scene {
         }
     }
 
-    /// Draws the name of a system, with the kernel that it runs on in parentheses. Gives back
-    /// where that starts.
+    /// Draws the name of a system, and the kernel that it runs on beside it. Gives back where
+    /// the name starts.
     fn name(&mut self, label: &Label, base: i32, selected: bool) -> i32 {
-        let size = self.size.name;
+        let Sizes { name, text, cell, centered, .. } = self.size;
         let Colors { bright, dim, ember, .. } = self.colors;
         let (color, other) = if selected { (bright, ember) } else { (dim, dim) };
-        let kernel = label.kernel_name().map(|kernel| format!(" ({kernel})"));
-        let beside = kernel.as_ref().map_or(0, |kernel| NAMES.width(kernel, size));
-        let x = self.place(NAMES.width(label.name, size) + beside);
-        let end = self.line(&NAMES, label.name, size, x, base, color);
-        if let Some(kernel) = kernel {
-            self.line(&NAMES, &kernel, size, end, base, other);
+        let x = self.place(NAMES.width(label.name, name));
+        let end = self.line(&NAMES, label.name, name, x, base, color);
+        if let Some(kernel) = label.kernel.filter(|_| !centered) {
+            self.line(&MONO, &kernel.to_lowercase(), text, end + cell * 3 / 2, base, other);
         }
         x
     }
@@ -232,9 +234,9 @@ impl Scene {
     }
 
     fn row(&mut self, row: &Row, y: i32, selected: bool, version: bool) {
-        let Sizes { name, text, cell, .. } = self.size;
+        let Sizes { name, text, cell, centered, .. } = self.size;
         let Colors { bright, soft, dim, ember, .. } = self.colors;
-        let (color, soft) = if selected { (bright, soft) } else { (dim, dim) };
+        let color = if selected { bright } else { dim };
         let small = version || row.tool;
         let base = y + if small { text * 5 / 4 } else { name };
         let left = if small {
@@ -247,12 +249,17 @@ impl Scene {
             }
             x
         } else {
-            let below = base + text * 9 / 5;
-            match (row.failed, row.label.detail) {
-                (true, _) => self.small("failed to start", below, ember),
-                (_, Some(detail)) => self.small(detail, below, soft),
-                _ => 0,
-            };
+            let mut below = base + text * 9 / 5;
+            // In the middle of the screen it would pull the name to one side.
+            if let Some(kernel) = row.label.kernel.filter(|_| centered) {
+                self.small(&kernel.to_lowercase(), below, if selected { ember } else { dim });
+                below += text * 7 / 5;
+            }
+            if row.failed {
+                self.small("failed to start", below, ember);
+            } else if let Some(detail) = row.label.detail {
+                self.small(detail, below, if selected { soft } else { dim });
+            }
             self.name(&row.label, base, selected)
         };
         if selected {

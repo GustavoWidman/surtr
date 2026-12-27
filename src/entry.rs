@@ -143,13 +143,6 @@ pub struct Label<'a> {
     pub detail: Option<&'a str>,
 }
 
-impl Label<'_> {
-    /// The name of the kernel in small letters, without its version.
-    pub fn kernel_name(&self) -> Option<String> {
-        Some(self.kernel?.split(' ').next()?.to_lowercase())
-    }
-}
-
 impl Entry {
     /// An entry that starts `program`, with nothing else known about it.
     pub fn new(id: impl Into<String>, kind: Kind, program: impl Into<String>) -> Entry {
@@ -356,8 +349,6 @@ sort-key nixos";
             entry.title = Some(title.into());
             entry.version = Some("42".into());
             assert_eq!(entry.label(), Label { name, kernel, detail }, "{title}");
-            let kernel = kernel.map(|_| "epitaph");
-            assert_eq!(entry.label().kernel_name().as_deref(), kernel, "{title}");
         }
     }
 }

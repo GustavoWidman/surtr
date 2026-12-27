@@ -248,10 +248,10 @@ fn encoded(text: &str) -> CString16 {
     CString16::try_from(plain.as_str()).unwrap_or_default()
 }
 
-/// `NixOS (epitaph)`
+/// `NixOS (epitaph 0.277.1)`
 fn name(label: &Label) -> String {
-    match label.kernel_name() {
-        Some(kernel) => alloc::format!("{} ({kernel})", label.name),
+    match label.kernel {
+        Some(kernel) => alloc::format!("{} ({})", label.name, kernel.to_lowercase()),
         None => String::from(label.name),
     }
 }
