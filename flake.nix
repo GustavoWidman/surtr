@@ -42,17 +42,15 @@
           }:
           let
             fenix = inputs'.fenix.packages;
-            toolchain = fenix.combine [
+            compiler = [
               fenix.stable.cargo
               fenix.stable.clippy
               fenix.stable.rustc
               fenix.stable.rustfmt
-              fenix.stable.rust-src
-              fenix.stable.rust-analyzer
               fenix.targets.x86_64-unknown-uefi.stable.rust-std
               fenix.targets.aarch64-unknown-uefi.stable.rust-std
             ];
-            craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
+            craneLib = (crane.mkLib pkgs).overrideToolchain (fenix.combine compiler);
             # raising rust-version in Cargo.toml needs the new channel's hash here
             msrv =
               (fenix.toolchainOf {
@@ -101,7 +99,13 @@
 
             devshells.default = {
               packages = [
-                toolchain
+                (fenix.combine (
+                  compiler
+                  ++ [
+                    fenix.stable.rust-src
+                    fenix.stable.rust-analyzer
+                  ]
+                ))
                 pkgs.qemu
               ];
               motd = "";
