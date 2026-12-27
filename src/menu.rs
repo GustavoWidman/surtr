@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 
-use crate::{Entry, Kind, Label, Timeout};
+use crate::{Entry, Kind, Label, Recent, Timeout};
 
 /// A key, as far as the menu cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +210,20 @@ impl<'a> Menu<'a> {
             notice: None,
             open: None,
         }
+    }
+
+    /// Puts the system that the menu begins on first, and behind it those that were started
+    /// last. Tools stay at the end.
+    pub fn recent_first(mut self, recent: &Recent) -> Menu<'a> {
+        let mut systems: Vec<_> =
+            core::mem::take(&mut self.systems).into_iter().enumerate().collect();
+        systems.sort_by_cached_key(|(index, system)| {
+            let entry = self.entries[system.versions[0]];
+            (entry.is_tool(), *index != self.system, recent.place(entry))
+        });
+        self.system = systems.iter().position(|(index, _)| *index == self.system).unwrap_or(0);
+        self.systems = systems.into_iter().map(|(_, system)| system).collect();
+        self
     }
 
     /// The entry that Enter starts, if there is any.
@@ -606,6 +620,28 @@ mod tests {
 
         menu.press(Key::Left);
         assert_eq!(menu.press(Key::Enter), start(1), "the row still stands for what it shows");
+    }
+
+    #[test]
+    fn puts_what_was_started_last_below_the_default() {
+        let mut entries = entries();
+        for id in ["auto-windows-2", "auto-windows-3"] {
+            entries.push(Entry { title: Some(id.into()), ..Entry::new(id, Kind::Windows, "") });
+        }
+        let mut recent = Recent::default();
+        for index in [5, 6, 0] {
+            recent.add(&entries[index]);
+        }
+        let menu = |start| Menu::new(&entries, start, SETTINGS).recent_first(&recent);
+        let after = |first: [&'static str; 4]| [&first[..], &["firmware setup"]].concat();
+        let nixos = menu(1);
+        let order = after(["NixOS", "auto-windows-3", "auto-windows-2", "Windows 11"]);
+        assert_eq!(names(&nixos.view()), order);
+        assert_eq!(nixos.selected(), Some(1));
+        let windows = menu(4);
+        let order = after(["Windows 11", "NixOS", "auto-windows-3", "auto-windows-2"]);
+        assert_eq!(names(&windows.view()), order);
+        assert_eq!(windows.selected(), Some(4));
     }
 
     #[test]

@@ -120,7 +120,8 @@ pub fn ask(
     settings: Settings,
     notice: Option<String>,
 ) -> Answer {
-    let mut menu = Menu::new(found.iter().map(|found| &found.entry), at, settings);
+    let menu = Menu::new(found.iter().map(|found| &found.entry), at, settings);
+    let mut menu = menu.recent_first(&variables::recent());
     if let Some(notice) = notice {
         menu.say(notice);
     }

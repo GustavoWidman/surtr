@@ -3,7 +3,7 @@
 
 use alloc::{format, string::String, vec::Vec};
 
-use surtr::{Pick, Report, Timeout, Variables, boot_option};
+use surtr::{Entry, Pick, Recent, Report, Timeout, Variables, boot_option};
 use uefi::{
     CStr16, CString16, Guid, cstr16, guid,
     runtime::{self, VariableAttributes, VariableVendor},
@@ -12,6 +12,7 @@ use uefi::{
 use super::{clock, disk::partition_name, platform};
 
 const LOADER: VariableVendor = VariableVendor(guid!("4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"));
+const SURTR: VariableVendor = VariableVendor(Guid::parse_or_panic(Report::VENDOR));
 const LOST: VariableAttributes =
     VariableAttributes::BOOTSERVICE_ACCESS.union(VariableAttributes::RUNTIME_ACCESS);
 const KEPT: VariableAttributes = LOST.union(VariableAttributes::NON_VOLATILE);
@@ -20,6 +21,7 @@ pub const PREFERRED: &CStr16 = cstr16!("LoaderEntryPreferred");
 pub const TIMEOUT: &CStr16 = cstr16!("LoaderConfigTimeout");
 pub const LAST_BOOTED: &CStr16 = cstr16!("LoaderEntryLastBooted");
 pub const BOOT_COUNT_PATH: &CStr16 = cstr16!("LoaderBootCountPath");
+const RECENT: &CStr16 = cstr16!("SurtrRecent");
 
 /// What `LoaderFeatures` says that a loader can do, as systemd numbers it.
 const FEATURES: u64 = {
@@ -165,12 +167,25 @@ pub fn boot_order() -> Vec<String> {
     order.as_chunks().0.iter().filter_map(partition).collect()
 }
 
+/// The systems that were started last.
+pub fn recent() -> Recent {
+    let kept = runtime::get_variable_boxed(RECENT, &SURTR);
+    kept.map(|(bytes, _)| Recent::parse(&bytes)).unwrap_or_default()
+}
+
+/// Remembers that `entry` was started. Writing wears the memory of the firmware, so this only
+/// does it when another system was started last.
+pub fn remember(entry: &Entry) {
+    let mut recent = recent();
+    if recent.add(entry) {
+        // The menu is in another order then, and that's all.
+        let _ = write(RECENT, &SURTR, true, recent.bytes());
+    }
+}
+
 /// Leaves a report for the system.
 pub fn report(report: &Report) {
-    if let Ok(vendor) = Guid::try_parse(Report::VENDOR) {
-        let text = utf16(&format!("{report}"));
-        let _ = write(cstr16!("SurtrReport"), &VariableVendor(vendor), false, &text);
-    }
+    let _ = write(cstr16!("SurtrReport"), &SURTR, false, &utf16(&format!("{report}")));
 }
 
 /// Says that the menu is there.
