@@ -3,7 +3,13 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::{ffi::c_void, fmt::Write, panic::PanicInfo, time::Duration};
+use core::{
+    ffi::c_void,
+    fmt::Write,
+    panic::PanicInfo,
+    ptr::{NonNull, null},
+    time::Duration,
+};
 
 use surtr::Sha256;
 use uefi::{
@@ -114,11 +120,20 @@ fn main() -> Status {
         None => say("no initrd"),
     }
     match table(SEED) {
-        // SAFETY: The table begins with its size.
-        Some(seed) => say(&format!("seed={}", unsafe {
-            let size = seed.cast::<u32>().read_unaligned() as usize;
-            hex(core::slice::from_raw_parts(seed.cast::<u8>().add(4), size))
-        })),
+        Some(seed) => {
+            // SAFETY: The table begins with its size.
+            say(&format!("seed={}", unsafe {
+                let size = seed.cast::<u32>().read_unaligned() as usize;
+                hex(core::slice::from_raw_parts(seed.cast::<u8>().add(4), size))
+            }));
+            // SAFETY: Nobody looks for the table once it's gone from the list. Linux frees it
+            // as well, when it has put a longer seed in its place.
+            let freed = unsafe {
+                boot::install_configuration_table(&SEED, null())
+                    .and_then(|()| boot::free_pool(NonNull::new(seed.cast_mut().cast()).unwrap()))
+            };
+            say(&format!("seed freed={}", freed.is_ok()));
+        }
         None => say("no seed"),
     }
     if let Some(tree) = table(DEVICE_TREE) {
