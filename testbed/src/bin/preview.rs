@@ -20,7 +20,7 @@ fn main() {
     let entries = entries();
     let settings =
         Settings { timeout: Timeout::Seconds(5), editor: true, firmware: true, preferred: None };
-    let pictures: [(&str, u32, &[Key], &str); 16] = [
+    let pictures: [(&str, u32, &[Key], &str); 17] = [
         ("start", 0, &[], ""),
         ("wait", 3000, &[], ""),
         ("last", 4999, &[], ""),
@@ -37,6 +37,8 @@ fn main() {
         ("black", 0, &[Key::Down], "background #000000"),
         ("black-plain", 0, &[Key::Down], "background #000000\nsword no"),
         ("light", 1000, &[], "background #ffffff"),
+        // The sword alone, for the card that links to the repository show.
+        ("card", 3600, &[], ""),
     ];
     for (name, wait, keys, look) in pictures {
         let mut menu = Menu::new(&entries, 0, settings);
@@ -50,7 +52,9 @@ fn main() {
         let made = before.elapsed();
         scene.burn(wait + 700, heat);
         let burnt = before.elapsed();
-        scene.write(Some(&menu.view()));
+        if name != "card" {
+            scene.write(Some(&menu.view()));
+        }
         let wrote = before.elapsed();
         scene.burn(wait + 733, heat);
         println!(
