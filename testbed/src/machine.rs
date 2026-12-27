@@ -260,6 +260,19 @@ impl Running {
         thread::sleep(Duration::from_millis(60));
     }
 
+    /// Presses a key again and again until `text` is on the serial port.
+    pub fn hold(&mut self, key: &str, text: &str) {
+        let start = Instant::now();
+        while !self.output().contains(text) {
+            assert!(
+                start.elapsed() < PATIENCE,
+                "The machine never said {text:?}. It said:\n{}",
+                self.output()
+            );
+            self.press(key);
+        }
+    }
+
     /// Types a text of small letters, digits and a few signs.
     pub fn type_text(&mut self, text: &str) {
         for character in text.chars() {

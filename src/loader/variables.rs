@@ -19,6 +19,7 @@ const KEPT: VariableAttributes = LOST.union(VariableAttributes::NON_VOLATILE);
 pub const PREFERRED: &CStr16 = cstr16!("LoaderEntryPreferred");
 pub const TIMEOUT: &CStr16 = cstr16!("LoaderConfigTimeout");
 pub const LAST_BOOTED: &CStr16 = cstr16!("LoaderEntryLastBooted");
+pub const BOOT_COUNT_PATH: &CStr16 = cstr16!("LoaderBootCountPath");
 
 /// What `LoaderFeatures` says that a loader can do, as systemd numbers it.
 const FEATURES: u64 = {
