@@ -1,6 +1,6 @@
 //! Shows the menu and waits. Meanwhile it reads the files of what will probably be started.
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 use core::time::Duration;
 
 use surtr::{
@@ -26,7 +26,7 @@ use super::{
 
 /// Everything the menu is shown on.
 pub struct Screens {
-    screen: Option<Screen>,
+    screens: Vec<Screen>,
     terminals: Terminals,
     fire: Fire,
 }
@@ -42,29 +42,30 @@ struct Fire {
 
 impl Screens {
     pub fn new(mode: ConsoleMode, look: &Look) -> Screens {
-        let screen = Screen::new(mode, look);
-        let terminals = Terminals::new(screen.is_some());
-        Screens { screen, terminals, fire: Fire { heat: 0, next: 0 } }
+        let screens = Screen::all(mode, look);
+        let terminals = Terminals::new(!screens.is_empty());
+        Screens { screens, terminals, fire: Fire { heat: 0, next: 0 } }
     }
 
     fn write(&mut self, menu: &Menu) {
         let view = menu.view();
-        if let Some(screen) = &mut self.screen {
-            screen.write(Some(&view));
+        for screen in &mut self.screens {
+            screen.write(&view);
         }
         self.terminals.write(Some(&view));
     }
 
     /// Draws the fire if it's time. It climbs to `goal`, and falls back slowly.
     fn burn(&mut self, goal: i32) {
-        let Some(screen) = &mut self.screen else { return };
         let before = clock::now();
-        if before < self.fire.next {
+        if self.screens.is_empty() || before < self.fire.next {
             return;
         }
         const FALL: i32 = draw::FULL / 20;
         self.fire.heat = goal.max(self.fire.heat - FALL);
-        screen.burn((before / 1000) as u32, self.fire.heat);
+        for screen in &mut self.screens {
+            screen.burn((before / 1000) as u32, self.fire.heat);
+        }
         // Some screens are slow to draw on. Most of the time is for the keys and the disk.
         let took = clock::now() - before;
         self.fire.next = before + PICTURE.max(took * 4);
@@ -73,8 +74,8 @@ impl Screens {
     /// Leaves the name of what starts, and the burning sword, for the system to draw over.
     pub fn hand_over(&mut self, entry: &Entry) {
         let view = View::starting(entry);
-        if let Some(screen) = &mut self.screen {
-            screen.write(Some(&view));
+        for screen in &mut self.screens {
+            screen.write(&view);
             screen.burn((clock::now() / 1000) as u32, draw::FULL);
         }
         self.terminals.write(Some(&view));
@@ -82,7 +83,7 @@ impl Screens {
 
     /// Takes everything away.
     pub fn leave(&mut self) {
-        self.screen = None;
+        self.screens.clear();
         self.terminals.write(None);
         uefi::system::with_stdout(|console| {
             let _ = console.clear();

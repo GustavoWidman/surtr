@@ -43,26 +43,11 @@ fn main() {
     let mut running = machine.start();
     running.wait_for("starts in");
     thread::sleep(Duration::from_millis(1500));
-    save(&directory.join("0-start.png"), &running.screenshot());
+    running.screenshot().save(&directory.join("0-start.png"));
     for (index, key) in keys.iter().enumerate() {
         running.press(key);
         thread::sleep(Duration::from_millis(600));
         let name = format!("{}-{key}.png", index + 1);
-        save(&directory.join(name), &running.screenshot());
+        running.screenshot().save(&directory.join(name));
     }
-}
-
-/// Turns a picture from QEMU into a PNG file.
-fn save(path: &Path, picture: &[u8]) {
-    // Three words are in front of the pixels: the kind, the size and the brightest value.
-    let mut words = picture.splitn(4, |byte| byte.is_ascii_whitespace());
-    let mut word = || std::str::from_utf8(words.next().unwrap()).unwrap().to_string();
-    assert_eq!(word(), "P6");
-    let (width, height) = (word().parse().unwrap(), word().parse().unwrap());
-    let rest = words.next().unwrap();
-    let pixels = &rest[rest.iter().position(u8::is_ascii_whitespace).unwrap() + 1..];
-    let mut encoder = png::Encoder::new(fs::File::create(path).unwrap(), width, height);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.write_header().unwrap().write_image_data(pixels).unwrap();
-    println!("{}", path.display());
 }
