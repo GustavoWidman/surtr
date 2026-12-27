@@ -12,7 +12,7 @@ use uefi::{Guid, boot, boot::MemoryType, cstr16, guid, proto::rng::Rng, runtime}
 
 use super::{
     clock,
-    disk::{Pages, Volume, protocol},
+    disk::{Volume, protocol},
     platform, variables,
 };
 
@@ -65,11 +65,15 @@ pub fn install(volume: &mut Volume) {
     if !file.is_empty() && volume.overwrite(FILE, &half(0)).is_err() && hardware.is_none() {
         return;
     }
-    let Ok(mut pages) = Pages::new(4 + SIZE, MemoryType::ACPI_RECLAIM) else { return };
-    pages.bytes()[..4].copy_from_slice(&(SIZE as u32).to_le_bytes());
-    pages.bytes()[4..].copy_from_slice(&half(1));
-    // SAFETY: The table is the size and then the bytes, as Linux wants it. It stays there.
-    let _ = unsafe { boot::install_configuration_table(&TABLE, pages.leak().as_ptr().cast()) };
+    // Linux gives the table back to the pool once it has mixed in more, so it must be from there.
+    let Ok(table) = boot::allocate_pool(MemoryType::ACPI_RECLAIM, 4 + SIZE) else { return };
+    // SAFETY: The table has room for the size and then the bytes, as Linux wants it. It stays
+    // there until Linux frees it.
+    unsafe {
+        table.cast::<u32>().write((SIZE as u32).to_le());
+        table.add(4).cast::<[u8; SIZE]>().write(half(1));
+        let _ = boot::install_configuration_table(&TABLE, table.as_ptr().cast());
+    }
 }
 
 fn random_from_firmware() -> Option<[u8; SIZE]> {

@@ -88,6 +88,7 @@ fn starts_the_newest_entry_with_all_it_needs() {
     assert_eq!((seed.len(), left.len()), (64, 64));
     assert_ne!(seed, left);
     assert_ne!(left, hex(&[1; 32]));
+    assert_eq!(get("seed freed"), Some("true"));
 }
 
 #[test]
