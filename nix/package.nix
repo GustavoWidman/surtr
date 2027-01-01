@@ -48,6 +48,10 @@ let
           name: target:
           "install -Dm644 target/${target}/release/${program}.efi $out/share/${program}/${program}${name}.efi\n"
         );
+        # the messages of a panic have the paths of the crates' sources, which the package would
+        # otherwise bring along
+        nativeBuildInputs = [ craneLib.removeReferencesToVendoredSourcesHook ];
+        allowedReferences = [ ];
         # these are not programs of the machine that builds them
         dontStrip = true;
         dontPatchELF = true;
