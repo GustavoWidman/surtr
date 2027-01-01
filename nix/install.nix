@@ -11,6 +11,7 @@
   sbctl,
   util-linux,
   surtr,
+  secureBoot,
 }:
 runCommand "surtr-install-${surtr.version}"
   {
@@ -27,16 +28,18 @@ runCommand "surtr-install-${surtr.version}"
     patchShebangs $out/bin
     wrapProgram $out/bin/surtr-install \
       --set PATH ${
-        lib.makeBinPath [
-          coreutils
-          diffutils
-          efibootmgr
-          findutils
-          gnugrep
-          gnused
-          sbctl
-          util-linux
-        ]
+        lib.makeBinPath (
+          [
+            coreutils
+            diffutils
+            efibootmgr
+            findutils
+            gnugrep
+            gnused
+            util-linux
+          ]
+          ++ lib.optional secureBoot sbctl
+        )
       } \
       --add-flags "--programs ${surtr}/share/surtr"
   ''
