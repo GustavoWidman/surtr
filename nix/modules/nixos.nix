@@ -10,7 +10,10 @@ let
   inherit (config.boot.loader) efi;
   inherit (pkgs.stdenv.hostPlatform) system;
   # made of the machine's own packages, which the system has already
-  install = pkgs.callPackage ../install.nix { surtr = cfg.package; };
+  install = pkgs.callPackage ../install.nix {
+    surtr = cfg.package;
+    secureBoot = cfg.secureBoot.enable;
+  };
   yes = value: if value then "yes" else "no";
   settings = pkgs.writeText "surtr.conf" ''
     background ${cfg.background}
