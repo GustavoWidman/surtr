@@ -9,6 +9,8 @@ let
   cfg = config.boot.loader.surtr;
   inherit (config.boot.loader) efi;
   inherit (pkgs.stdenv.hostPlatform) system;
+  # made of the machine's own packages, which the system has already
+  install = pkgs.callPackage ../install.nix { surtr = cfg.package; };
   yes = value: if value then "yes" else "no";
   settings = pkgs.writeText "surtr.conf" ''
     background ${cfg.background}
@@ -85,7 +87,7 @@ in
       enable = true;
       # after systemd-boot has put itself first or at the path for removable disks
       extraInstallCommands = lib.mkAfter ''
-        ${lib.getExe (self.packages.${system}.surtr-install.override { surtr = cfg.package; })} \
+        ${lib.getExe install} \
           --esp ${lib.escapeShellArg efi.efiSysMountPoint} --config ${settings} \
           ${lib.optionalString cfg.secureBoot.enable "--sign --nixos"} \
           ${lib.optionalString (!efi.canTouchEfiVariables) "--removable"} \
