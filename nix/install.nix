@@ -2,7 +2,6 @@
   lib,
   runCommand,
   makeWrapper,
-  shellcheck-minimal,
   coreutils,
   diffutils,
   efibootmgr,
@@ -15,10 +14,7 @@
 }:
 runCommand "surtr-install-${surtr.version}"
   {
-    nativeBuildInputs = [
-      makeWrapper
-      shellcheck-minimal
-    ];
+    nativeBuildInputs = [ makeWrapper ];
     meta = {
       description = "Installs surtr on the EFI system partition";
       inherit (surtr.meta) homepage license;
@@ -27,7 +23,6 @@ runCommand "surtr-install-${surtr.version}"
     };
   }
   ''
-    shellcheck ${../install/surtr-install}
     install -D ${../install/surtr-install} $out/bin/surtr-install
     patchShebangs $out/bin
     wrapProgram $out/bin/surtr-install \

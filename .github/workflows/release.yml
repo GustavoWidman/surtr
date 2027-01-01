@@ -87,13 +87,10 @@ jobs:
         include:
           - system: x86_64-linux
             runner: ubuntu-24.04
-            packages: surtr surtr-install
           - system: aarch64-linux
             runner: ubuntu-24.04-arm
-            packages: surtr surtr-install
           - system: aarch64-darwin
             runner: macos-15
-            packages: surtr
     steps:
       - uses: actions/checkout@v5
       - uses: nixbuild/nix-quick-install-action@v34
@@ -103,28 +100,25 @@ jobs:
         with:
           server-url: https://cache.r3dlust.com
           substituter: https://cache.r3dlust.com
-          # otherwise the action pushes every path the job builds; only the packages
-          # are published, below
+          # otherwise the action pushes every path the job builds; only the package
+          # is published, below
           skip-push: true
       - name: Build, publish and pin
         env:
           NIKS3_BIN: ${{ steps.cache.outputs.binary-dir }}/niks3
           NIKS3_AUTH_TOKEN_SCRIPT: ${{ steps.cache.outputs.auth-token-script }}
           NIKS3_SERVER_URL: https://cache.r3dlust.com
-          PACKAGES: ${{ matrix.packages }}
           SYSTEM: ${{ matrix.system }}
         run: |
           : "${NIKS3_AUTH_TOKEN_SCRIPT:?cache discovery gave no OIDC token command}"
-          for package in $PACKAGES; do
-            nix build ".#$package" --print-build-logs --out-link "result-$package"
-            .github/scripts/publish-cache "$package" "$SYSTEM" "$(readlink "result-$package")"
-          done
+          nix build .#surtr --print-build-logs
+          .github/scripts/publish-cache surtr "$SYSTEM" "$(readlink result)"
       # what the release offers for download is what the cache serves
       - if: matrix.system == 'x86_64-linux'
         uses: actions/upload-artifact@v7
         with:
           name: programs
-          path: result-surtr/share/surtr/*.efi
+          path: result/share/surtr/*.efi
           retention-days: 7
 
   release:

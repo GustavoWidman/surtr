@@ -68,15 +68,16 @@
               inherit surtr;
               default = surtr;
             }
-            // lib.optionalAttrs isLinux {
-              surtr-install = pkgs.callPackage ./nix/install.nix { inherit surtr; };
-            }
             // lib.optionalAttrs (isLinux && isx86_64) {
               bench = pkgs.callPackage ./nix/bench.nix { inherit surtr; };
             };
 
             checks = {
               inherit surtr;
+              shellcheck = pkgs.runCommand "surtr-shellcheck" { } ''
+                ${lib.getExe pkgs.shellcheck-minimal} ${./install/surtr-install}
+                touch $out
+              '';
             }
             // surtr.passthru.checks
             // lib.optionalAttrs isLinux (
