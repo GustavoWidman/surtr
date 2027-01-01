@@ -437,7 +437,9 @@ fn lists_windows_in_the_order_of_the_firmware_and_tools_last() {
 
 #[test]
 fn shows_the_menu_on_every_screen_and_leaves_them_black() {
-    let esp = entry(esp("timeout menu-force"), "a.conf", "title Alpha\noptions then:hang");
+    // A fire that moves can look different by the time of the second screenshot.
+    let esp = esp("timeout menu-force").file("loader/surtr.conf", "animation no");
+    let esp = entry(esp, "a.conf", "title Alpha\noptions then:hang");
     let mut machine = Machine::new(architecture(), &[esp]);
     let card = "virtio-gpu-pci,id=other,xres=1920,yres=1080";
     machine.arguments.extend(["-device", card].map(String::from));
